@@ -1,0 +1,316 @@
+//@version=6
+strategy("LMQ — Cox + Dux | 3m TAO",
+     overlay          = true,
+     initial_capital  = 1000,
+     default_qty_type = strategy.percent_of_equity,
+     default_qty_value= 10,
+     commission_type  = strategy.commission.percent,
+     commission_value = 0.05,
+     slippage         = 1,
+     max_bars_back    = 500)
+
+// ═══════════════════════════════════════════════════════════════
+// INPUTS
+// ═══════════════════════════════════════════════════════════════
+g1 = "📐 Steve Cox — Estructura SMC"
+swing_len   = input.int(10,  "Swing Lookback",    group=g1, minval=3)
+fvg_min_pct = input.float(0.1,"FVG mínimo %",     group=g1, minval=0.03, step=0.03)
+
+g2 = "🔥 Steven Dux — Patrones de Momentum"
+panic_bars   = input.int(6,    "Barras para medir pánico/extensión", group=g2, minval=3)
+panic_pct    = input.float(1.5,"% mínimo de caída/subida rápida",    group=g2, minval=0.5, step=0.5)
+vol_spike    = input.float(2.0,"Múltiplo volumen para confirmar",     group=g2, minval=1.2, step=0.1)
+ext_pct      = input.float(1.5,"% extensión sobre VWAP para short",  group=g2, minval=0.5, step=0.5)
+rsi_ob       = input.int(72,   "RSI sobrecomprado (short)",           group=g2, minval=60, maxval=85)
+rsi_os       = input.int(28,   "RSI sobrevendido (long)",             group=g2, minval=15, maxval=40)
+
+g3 = "⏰ Kill Zones (UTC)"
+kz_london    = input.bool(true, "London 7-10h",  group=g3)
+kz_ny        = input.bool(true, "NY 13-16h",     group=g3)
+kz_asia      = input.bool(true, "Asia 0-3h",     group=g3)
+
+g4 = "📊 Macro"
+use_macro    = input.bool(true, "Filtro EMA50 Diaria", group=g4)
+
+g5 = "💰 Riesgo"
+sl_pct       = input.float(0.8, "Stop Loss %",    group=g5, minval=0.1, step=0.1) / 100
+tp_pct       = input.float(2.5, "Take Profit %",  group=g5, minval=2.0, step=0.5) / 100
+
+// ═══════════════════════════════════════════════════════════════
+// MACRO + HTF (Steve Cox)
+// ═══════════════════════════════════════════════════════════════
+hma(src, len) =>
+    ta.wma(2 * ta.wma(src, len / 2) - ta.wma(src, len), math.round(math.sqrt(len)))
+
+ema50_d  = request.security(syminfo.tickerid, "D",   ta.ema(close, 50), lookahead=barmerge.lookahead_off)
+close_d  = request.security(syminfo.tickerid, "D",   close,             lookahead=barmerge.lookahead_off)
+close_4h = request.security(syminfo.tickerid, "240", close,             lookahead=barmerge.lookahead_off)
+hma_4h   = request.security(syminfo.tickerid, "240", hma(close, 20),    lookahead=barmerge.lookahead_off)
+
+macro_bull = close_d  > ema50_d
+macro_bear = close_d  < ema50_d
+htf_bull   = close_4h > hma_4h
+htf_bear   = close_4h < hma_4h
+
+macro_ok_l = not use_macro or macro_bull
+macro_ok_s = not use_macro or macro_bear
+
+// ═══════════════════════════════════════════════════════════════
+// KILL ZONES (Steve Cox)
+// ═══════════════════════════════════════════════════════════════
+h         = hour(time, "UTC")
+in_london  = kz_london and h >= 7  and h < 10
+in_ny      = kz_ny     and h >= 13 and h < 16
+in_asia    = kz_asia   and h >= 0  and h < 3
+in_kz      = in_london or in_ny or in_asia
+
+// ═══════════════════════════════════════════════════════════════
+// SWING LEVELS (Steve Cox)
+// ═══════════════════════════════════════════════════════════════
+swing_hi = ta.pivothigh(high, swing_len, swing_len)
+swing_lo = ta.pivotlow (low,  swing_len, swing_len)
+
+var float last_hi = na
+var float last_lo = na
+if not na(swing_hi)
+    last_hi := swing_hi
+if not na(swing_lo)
+    last_lo := swing_lo
+
+// Liquidity sweep (Cox)
+bull_sweep = not na(last_lo) and low < last_lo and close > last_lo
+bear_sweep = not na(last_hi) and high > last_hi and close < last_hi
+
+// ═══════════════════════════════════════════════════════════════
+// FVG (Steve Cox)
+// ═══════════════════════════════════════════════════════════════
+fvg_min       = close * fvg_min_pct / 100
+bull_fvg_now  = (low - high[2]) >= fvg_min
+bear_fvg_now  = (low[2] - high) >= fvg_min
+
+var float bfvg_top = na
+var float bfvg_bot = na
+var float sfvg_top = na
+var float sfvg_bot = na
+
+if bull_fvg_now
+    bfvg_top := low
+    bfvg_bot := high[2]
+if bear_fvg_now
+    sfvg_top := low[2]
+    sfvg_bot := high
+
+in_bull_fvg = not na(bfvg_bot) and close >= bfvg_bot and close <= bfvg_top
+in_bear_fvg = not na(sfvg_bot) and close <= sfvg_top and close >= sfvg_bot
+
+// ═══════════════════════════════════════════════════════════════
+// ORDER BLOCK (Steve Cox)
+// ═══════════════════════════════════════════════════════════════
+imp_up   = (close - close[5]) / close[5] * 100 > 0.8
+imp_down = (close[5] - close) / close[5] * 100 > 0.8
+
+var float bull_ob_hi = na
+var float bull_ob_lo = na
+var float bear_ob_hi = na
+var float bear_ob_lo = na
+
+if imp_up
+    for i = 1 to 5
+        if close[i] < open[i]
+            bull_ob_hi := high[i]
+            bull_ob_lo := low[i]
+            break
+if imp_down
+    for i = 1 to 5
+        if close[i] > open[i]
+            bear_ob_hi := high[i]
+            bear_ob_lo := low[i]
+            break
+
+in_bull_ob = not na(bull_ob_hi) and close >= bull_ob_lo and close <= bull_ob_hi
+in_bear_ob = not na(bear_ob_hi) and close >= bear_ob_lo and close <= bear_ob_hi
+
+// Cox estructura: precio en zona clave
+cox_long_zone  = bull_sweep or in_bull_fvg or in_bull_ob
+cox_short_zone = bear_sweep or in_bear_fvg or in_bear_ob
+
+// ═══════════════════════════════════════════════════════════════
+// STEVEN DUX PATTERNS
+// ═══════════════════════════════════════════════════════════════
+vwap_val = ta.vwap
+rsi_val  = ta.rsi(close, 14)
+vol_avg  = ta.sma(volume, 20)
+
+// PATRÓN 1 DUX: PANIC DIP BUY
+// Precio cayó rápido (pánico) → volumen alto → estabilización → compra el rebote
+// Dux: "El mercado sobrereacciona hacia abajo → opportunity"
+price_drop_pct = (close[panic_bars] - close) / close[panic_bars] * 100
+vol_on_drop    = ta.highest(volume, panic_bars) > vol_avg * vol_spike
+panic_dip      = price_drop_pct >= panic_pct and vol_on_drop
+// Vela de estabilización: cuerpo pequeño tras caída o lower wick pronunciada
+body_pct       = math.abs(close - open) / close * 100
+lower_wick_pct = (math.min(close, open) - low) / close * 100
+stabilize_bull = body_pct < 0.4 or lower_wick_pct > body_pct * 1.2 or (close > open and body_pct < 0.6)
+dux_panic_buy  = panic_dip and stabilize_bull and rsi_val <= rsi_os + 15
+
+// PATRÓN 2 DUX: OVEREXTENSION SHORT
+// Precio subió rápido lejos de VWAP → RSI sobrecomprado → primera vela roja = short
+// Dux: "Cuando algo sube demasiado rápido, viene la corrección"
+price_rise_pct  = (close - close[panic_bars]) / close[panic_bars] * 100
+vol_on_rise     = ta.highest(volume, panic_bars) > vol_avg * vol_spike
+ext_above_vwap  = (close - vwap_val) / vwap_val * 100 >= ext_pct
+overextended    = price_rise_pct >= panic_pct and vol_on_rise and ext_above_vwap
+first_red       = close < open and close < close[1]
+dux_ovext_short = overextended and (first_red or rsi_val >= rsi_ob)
+
+// PATRÓN 3 DUX: VOLUME SPIKE REVERSAL
+// Volumen extremo (climax) → agotamiento → inversión
+// Dux: "El volumen climático suele marcar el final del movimiento"
+vol_climax = volume > vol_avg * (vol_spike * 1.5)
+// Climax bajista: vela con cuerpo grande + cae → posible bottom
+bear_climax_rev = vol_climax and close < open and lower_wick_pct > 0.3 and rsi_val < 35
+// Climax alcista: vela con cuerpo grande + sube → posible top
+bull_climax_rev = vol_climax and close > open and (high - math.max(close,open))/close*100 > 0.3 and rsi_val > 65
+
+// PATRÓN 4 DUX: PREVIOUS DAY HIGH/LOW BOUNCE
+// Dux usa niveles PDH/PDL como zonas de reacción clave
+pdh = request.security(syminfo.tickerid, "D", high[1],  lookahead=barmerge.lookahead_off)
+pdl = request.security(syminfo.tickerid, "D", low[1],   lookahead=barmerge.lookahead_off)
+near_pdl = math.abs(close - pdl) / pdl * 100 < 0.3   // dentro del 0.3% del PDL
+near_pdh = math.abs(close - pdh) / pdh * 100 < 0.3   // dentro del 0.3% del PDH
+
+// ═══════════════════════════════════════════════════════════════
+// PREMIUM / DISCOUNT (Steve Cox)
+// ═══════════════════════════════════════════════════════════════
+r_hi  = ta.highest(high, 30)
+r_lo  = ta.lowest (low,  30)
+r_mid = (r_hi + r_lo) / 2
+in_discount = close < r_mid
+in_premium  = close > r_mid
+
+// ═══════════════════════════════════════════════════════════════
+// SEÑAL COMBINADA COX + DUX
+// ═══════════════════════════════════════════════════════════════
+
+// Confirmación de vela (ambos la usan)
+body2        = math.abs(close - open)
+lower_wick2  = math.min(close, open) - low
+upper_wick2  = high - math.max(close, open)
+bull_confirm = (lower_wick2 >= body2 * 1.2 and close > open) or
+               (close > open and close > high[1]) or
+               (rsi_val < rsi_os + 10 and close > open)
+bear_confirm = (upper_wick2 >= body2 * 1.2 and close < open) or
+               (close < open and close < low[1]) or
+               (rsi_val > rsi_ob - 10 and close < open)
+
+// LONG: Cox identifica la zona + Dux confirma el timing
+// Requiere: macro ok + HTF ok + zona Cox + (patrón Dux) + confirm
+dux_long_trigger  = dux_panic_buy or bear_climax_rev or near_pdl
+long_signal = macro_ok_l and htf_bull and cox_long_zone and
+              dux_long_trigger and bull_confirm and in_discount
+
+// SHORT: Cox identifica zona + Dux confirma timing
+dux_short_trigger = dux_ovext_short or bull_climax_rev or near_pdh
+short_signal = macro_ok_s and htf_bear and cox_short_zone and
+               dux_short_trigger and bear_confirm and in_premium
+
+// BONUS: Si estamos en Kill Zone, relajar un requisito (solo Dux O solo Cox)
+long_kz_bonus  = in_kz and macro_ok_l and htf_bull and in_discount and
+                 bull_confirm and (cox_long_zone or dux_long_trigger)
+short_kz_bonus = in_kz and macro_ok_s and htf_bear and in_premium and
+                 bear_confirm and (cox_short_zone or dux_short_trigger)
+
+long_final  = long_signal  or long_kz_bonus
+short_final = short_signal or short_kz_bonus
+
+// TP dinámico: al swing más cercano ≥ tp_pct
+long_tp  = not na(last_hi) and last_hi >= close * (1 + tp_pct) ? last_hi : close * (1 + tp_pct)
+short_tp = not na(last_lo) and last_lo <= close * (1 - tp_pct) ? last_lo : close * (1 - tp_pct)
+
+// ═══════════════════════════════════════════════════════════════
+// EJECUCIÓN
+// ═══════════════════════════════════════════════════════════════
+if long_final and strategy.position_size == 0
+    lbl = cox_long_zone and dux_long_trigger ? "COX+DUX" : cox_long_zone ? "COX" : "DUX"
+    strategy.entry("Long", strategy.long, comment="L-" + lbl)
+    strategy.exit("Long-X", "Long", stop=close*(1-sl_pct), limit=long_tp)
+
+if short_final and strategy.position_size == 0
+    lbl = cox_short_zone and dux_short_trigger ? "COX+DUX" : cox_short_zone ? "COX" : "DUX"
+    strategy.entry("Short", strategy.short, comment="S-" + lbl)
+    strategy.exit("Short-X", "Short", stop=close*(1+sl_pct), limit=short_tp)
+
+// ═══════════════════════════════════════════════════════════════
+// VISUALIZACIÓN
+// ═══════════════════════════════════════════════════════════════
+plot(last_hi,  "Swing Hi", color=color.new(color.red,  40), linewidth=1, style=plot.style_stepline)
+plot(last_lo,  "Swing Lo", color=color.new(color.lime, 40), linewidth=1, style=plot.style_stepline)
+plot(vwap_val, "VWAP",     color=color.new(color.purple,30),linewidth=1)
+plot(pdh,      "PDH",      color=color.new(color.orange,40),linewidth=1, style=plot.style_stepline)
+plot(pdl,      "PDL",      color=color.new(color.aqua,  40),linewidth=1, style=plot.style_stepline)
+
+bgcolor(in_london ? color.new(color.blue,   93) : na)
+bgcolor(in_ny     ? color.new(color.purple, 93) : na)
+bgcolor(in_asia   ? color.new(color.teal,   93) : na)
+bgcolor(macro_bull ? color.new(color.green, 97) : macro_bear ? color.new(color.red, 97) : na)
+
+plotshape(bull_sweep,   "Sweep↑", shape.triangleup,   location.belowbar, color.new(color.aqua,  15), size=size.small)
+plotshape(bear_sweep,   "Sweep↓", shape.triangledown, location.abovebar, color.new(color.yellow,15), size=size.small)
+plotshape(dux_panic_buy,  "Panic↑", shape.circle, location.belowbar, color.new(color.lime,  20), size=size.tiny)
+plotshape(dux_ovext_short,"Ext↓",   shape.circle, location.abovebar, color.new(color.red,   20), size=size.tiny)
+plotshape(vol_climax,     "Vol!",   shape.diamond,location.belowbar, color.new(color.yellow,15), size=size.tiny)
+
+if long_final
+    label.new(bar_index, low,  "▲ LONG\n" + (cox_long_zone and dux_long_trigger ? "COX+DUX ★" : cox_long_zone ? "COX" : "DUX"),
+         color=color.new(color.lime, 5), textcolor=color.black,
+         style=label.style_label_up, size=size.normal)
+if short_final
+    label.new(bar_index, high, "▼ SHORT\n" + (cox_short_zone and dux_short_trigger ? "COX+DUX ★" : cox_short_zone ? "COX" : "DUX"),
+         color=color.new(color.red, 5), textcolor=color.white,
+         style=label.style_label_down, size=size.normal)
+
+// ─── TABLA ────────────────────────────────────────────────────
+var table t = table.new(position.top_right, 2, 13,
+     bgcolor=color.new(color.black, 45), border_color=color.new(color.gray,50), border_width=1)
+
+if barstate.islast
+    kz_s  = in_london ? "LONDON" : in_ny ? "NY" : in_asia ? "ASIA" : "Fuera KZ"
+    kz_c  = in_kz ? color.yellow : color.gray
+    m_c   = macro_bull ? color.lime : color.red
+    m_s   = macro_bull ? "DIA ↑ EMA50" : "DIA ↓ EMA50"
+    h_c   = htf_bull ? color.lime : color.red
+    h_s   = htf_bull ? "4H ALCISTA" : "4H BAJISTA"
+    z_c   = in_discount ? color.lime : in_premium ? color.red : color.gray
+    z_s   = in_discount ? "DESCUENTO ←L" : in_premium ? "PREMIUM →S" : "MID"
+    table.cell(t,0,0, "COX+DUX",     text_color=color.white,  text_size=size.small, bgcolor=color.new(color.navy,10))
+    table.cell(t,1,0, syminfo.ticker, text_color=color.yellow, text_size=size.small, bgcolor=color.new(color.navy,10))
+    table.cell(t,0,1, "Kill Zone",    text_color=color.white,  text_size=size.small)
+    table.cell(t,1,1, kz_s,           text_color=kz_c,         text_size=size.small)
+    table.cell(t,0,2, "Macro",        text_color=color.white,  text_size=size.small)
+    table.cell(t,1,2, m_s,            text_color=m_c,          text_size=size.small)
+    table.cell(t,0,3, "HTF 4H",       text_color=color.white,  text_size=size.small)
+    table.cell(t,1,3, h_s,            text_color=h_c,          text_size=size.small)
+    table.cell(t,0,4, "Zona",         text_color=color.white,  text_size=size.small)
+    table.cell(t,1,4, z_s,            text_color=z_c,          text_size=size.small)
+    // Cox
+    table.cell(t,0,5, "── COX ──",    text_color=color.orange, text_size=size.small)
+    table.cell(t,1,5, cox_long_zone ? "L✅" : cox_short_zone ? "S✅" : "—", text_color=color.orange, text_size=size.small)
+    table.cell(t,0,6, "Sweep",        text_color=color.white,  text_size=size.small)
+    table.cell(t,1,6, bull_sweep ? "↑BULL" : bear_sweep ? "↓BEAR" : "—",
+         text_color=bull_sweep?color.lime:bear_sweep?color.red:color.gray, text_size=size.small)
+    table.cell(t,0,7, "FVG / OB",     text_color=color.white,  text_size=size.small)
+    table.cell(t,1,7, in_bull_fvg?"FVG↑":in_bear_fvg?"FVG↓":in_bull_ob?"OB↑":in_bear_ob?"OB↓":"—",
+         text_color=color.white, text_size=size.small)
+    // Dux
+    table.cell(t,0,8, "── DUX ──",    text_color=color.aqua,   text_size=size.small)
+    table.cell(t,1,8, dux_long_trigger?"L✅":dux_short_trigger?"S✅":"—", text_color=color.aqua, text_size=size.small)
+    table.cell(t,0,9, "Panic Buy",    text_color=color.white,  text_size=size.small)
+    table.cell(t,1,9, dux_panic_buy?"✅ Pánico":"—", text_color=dux_panic_buy?color.lime:color.gray, text_size=size.small)
+    table.cell(t,0,10,"Ext Short",    text_color=color.white,  text_size=size.small)
+    table.cell(t,1,10,dux_ovext_short?"✅ Ext":"—", text_color=dux_ovext_short?color.red:color.gray, text_size=size.small)
+    table.cell(t,0,11,"PDH/PDL",      text_color=color.white,  text_size=size.small)
+    pdhl = near_pdl ? "PDL " + str.tostring(pdl,"#.##") : near_pdh ? "PDH " + str.tostring(pdh,"#.##") : "—"
+    table.cell(t,1,11,pdhl, text_color=near_pdl?color.lime:near_pdh?color.red:color.gray, text_size=size.small)
+    table.cell(t,0,12,"R:R / TP",     text_color=color.white,  text_size=size.small)
+    table.cell(t,1,12,"≥" + str.tostring(tp_pct/sl_pct,"#.1") + ":1 | TP≥" + str.tostring(tp_pct*100,"#") + "%",
+         text_color=color.yellow, text_size=size.small)

@@ -1,0 +1,64 @@
+//@version=5
+strategy("PRO CVD + ADX (High Quality)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+// ===== INPUTS =====
+emaLen     = input.int(200, "EMA Tendencia")
+adxMin     = input.int(20, "ADX mínimo")
+tpPerc     = input.float(1.0, "Take Profit %") / 100
+cvdPeriod  = input.int(10, "CVD EMA")
+
+volMultiplier = input.float(1.3, "Expansión Volatilidad")
+bodyMin       = input.float(0.6, "Fuerza de vela")
+
+// ===== EMA =====
+ema200 = ta.ema(close, emaLen)
+trendLong  = close > ema200
+trendShort = close < ema200
+
+// ===== ADX =====
+[_, _, adx] = ta.dmi(14, 14)
+adxOK = adx > adxMin
+
+// ===== CVD =====
+priceRange = high - low
+priceRange := priceRange == 0 ? 0.0001 : priceRange
+
+buying  = volume * ((close - low) / priceRange)
+selling = volume * ((high - close) / priceRange)
+delta   = buying - selling
+cvd     = ta.ema(delta, cvdPeriod)
+
+cvdLong  = cvd > cvd[1] and cvd[1] > cvd[2]
+cvdShort = cvd < cvd[1] and cvd[1] < cvd[2]
+
+// ===== EXPANSIÓN =====
+avgRange = ta.sma(priceRange, 20)
+volatilityOK = priceRange > avgRange * volMultiplier
+
+// ===== FUERZA DE VELA =====
+bullBody = (close - open) / priceRange
+bearBody = (open - close) / priceRange
+
+strongBull = bullBody > bodyMin
+strongBear = bearBody > bodyMin
+
+// ===== CONDICIONES (ARREGLADO) =====
+longCondition  = trendLong and adxOK and cvdLong and volatilityOK and strongBull
+shortCondition = trendShort and adxOK and cvdShort and volatilityOK and strongBear
+
+// ===== ENTRADAS =====
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ===== TAKE PROFIT =====
+strategy.exit("TP LONG",  from_entry="LONG",  limit=close * (1 + tpPerc))
+strategy.exit("TP SHORT", from_entry="SHORT", limit=close * (1 - tpPerc))
+
+// ===== VISUAL =====
+plot(ema200, color=color.yellow)
+
+plotshape(longCondition, location=location.belowbar, color=color.green, style=shape.labelup, text="BUY")
+plotshape(shortCondition, location=location.abovebar, color=color.red, style=shape.labeldown, text="SELL")

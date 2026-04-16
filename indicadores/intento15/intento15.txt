@@ -1,0 +1,87 @@
+//@version=5
+strategy("PRO CVD + ADX BREAKOUT (2%+ PROFIT MODE)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// =====================
+// INDICADORES
+// =====================
+
+// EMA (tendencia)
+ema200 = ta.ema(close, 200)
+
+// ADX (fuerza de tendencia)
+adxLen = 14
+[diplus, diminus, adx] = ta.dmi(adxLen, adxLen)
+
+// Volumen
+volMA = ta.sma(volume, 20)
+
+// =====================
+// CONDICIONES BASE
+// =====================
+
+// Tendencia
+trendLong = close > ema200
+trendShort = close < ema200
+
+// Fuerza
+trendStrong = adx > 25
+
+// Volumen fuerte
+volumeStrong = volume > volMA
+
+// =====================
+// BREAKOUT REAL (CLAVE)
+// =====================
+
+highestHigh = ta.highest(high, 20)
+lowestLow = ta.lowest(low, 20)
+
+breakoutLong = close > highestHigh[1]
+breakoutShort = close < lowestLow[1]
+
+// =====================
+// CONDICIONES FINALES
+// =====================
+
+longCondition = trendLong and trendStrong and volumeStrong and breakoutLong
+shortCondition = trendShort and trendStrong and volumeStrong and breakoutShort
+
+// =====================
+// ENTRADAS
+// =====================
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// =====================
+// GESTIÓN DE RIESGO
+// =====================
+
+// STOP LOSS (corto = pierde poco)
+longStop = strategy.position_avg_price * 0.995   // -0.5%
+shortStop = strategy.position_avg_price * 1.005  // -0.5%
+
+// TRAILING PROFIT (deja correr ganancias)
+longTrail = close * 0.02   // 2%
+shortTrail = close * 0.02
+
+strategy.exit("EXIT LONG",
+     from_entry="LONG",
+     stop=longStop,
+     trail_points=longTrail,
+     trail_offset=longTrail)
+
+strategy.exit("EXIT SHORT",
+     from_entry="SHORT",
+     stop=shortStop,
+     trail_points=shortTrail,
+     trail_offset=shortTrail)
+
+// =====================
+// VISUAL
+// =====================
+
+plot(ema200, color=color.orange, title="EMA 200")

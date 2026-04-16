@@ -1,0 +1,89 @@
+//@version=5
+strategy("PRO CVD + ADX SNIPER BALANCED FIXED", overlay=true, initial_capital=10000)
+
+// =====================
+// ADX MANUAL
+// =====================
+len = 14
+
+up = high - high[1]
+down = low[1] - low
+
+plusDM = (up > down and up > 0) ? up : 0
+minusDM = (down > up and down > 0) ? down : 0
+
+tr = ta.tr(true)
+atr = ta.rma(tr, len)
+
+plusDI = 100 * ta.rma(plusDM, len) / atr
+minusDI = 100 * ta.rma(minusDM, len) / atr
+
+dx = 100 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adx = ta.rma(dx, len)
+
+adxOK = adx > 18
+
+// =====================
+// TENDENCIA
+// =====================
+ema50 = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+
+trendLong = ema50 > ema200
+trendShort = ema50 < ema200
+
+// =====================
+// RSI TIMING
+// =====================
+rsi = ta.rsi(close, 14)
+
+rsiPullLong = rsi > 45 and rsi < 60
+rsiPullShort = rsi < 55 and rsi > 40
+
+// =====================
+// CVD
+// =====================
+cvd = ta.cum(volume * (close - open))
+cvdMA = ta.sma(cvd, 20)
+
+cvdLong = cvd > cvdMA
+cvdShort = cvd < cvdMA
+
+// =====================
+// VOLATILIDAD
+// =====================
+atrMA = ta.sma(atr, 20)
+volatilityOK = atr > atrMA
+
+rangeFilter = math.abs(close - open) > atr * 0.3
+
+// =====================
+// ENTRADAS
+// =====================
+longCondition = trendLong and adxOK and rsiPullLong and cvdLong and volatilityOK and rangeFilter
+shortCondition = trendShort and adxOK and rsiPullShort and cvdShort and volatilityOK and rangeFilter
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// =====================
+// SALIDAS (SIN ERROR)
+// =====================
+tp = 1.8
+sl = 0.7
+trail = 0.6
+
+if (strategy.position_size > 0)
+    strategy.exit("EXIT LONG", from_entry="LONG", profit=close * tp / 100, loss=close * sl / 100, trail_points=close * trail / 100)
+
+if (strategy.position_size < 0)
+    strategy.exit("EXIT SHORT", from_entry="SHORT", profit=close * tp / 100, loss=close * sl / 100, trail_points=close * trail / 100)
+
+// =====================
+// VISUAL
+// =====================
+plot(ema50, color=color.green)
+plot(ema200, color=color.red)

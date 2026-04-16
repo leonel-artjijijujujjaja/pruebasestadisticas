@@ -1,0 +1,130 @@
+//@version=5
+strategy("HIGH WINRATE SCALPER v1", overlay=true,
+         initial_capital=10000,
+         commission_type=strategy.commission.percent,
+         commission_value=0.05,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=100)
+
+// =====================
+// MATEMATICA DEL SISTEMA
+// WR objetivo : >60%
+// TP default  : 4.5%
+// SL default  : 1.0%
+// Avg/trade   : 0.60*4.5 - 0.40*1.0 = 2.3% (objetivo >2%)
+// =====================
+
+// =====================
+// INPUTS
+// =====================
+adxMin   = input.int(25,   "ADX minimo",        minval=15, maxval=50)
+rsiPBmin = input.int(42,   "RSI pullback min",  minval=30, maxval=55)
+rsiPBmax = input.int(58,   "RSI pullback max",  minval=45, maxval=70)
+volMult  = input.float(1.3, "Volumen x media",  minval=1.0, maxval=3.0)
+tpPct    = input.float(4.5, "TP %",             minval=1.0, maxval=10.0)
+slPct    = input.float(1.0, "SL %",             minval=0.3, maxval=3.0)
+
+// =====================
+// ADX MANUAL
+// =====================
+adxLen   = 14
+upMove   = high - high[1]
+downMove = low[1] - low
+plusDM   = (upMove > downMove and upMove > 0) ? upMove : 0.0
+minusDM  = (downMove > upMove and downMove > 0) ? downMove : 0.0
+trVal    = ta.tr(true)
+atrVal   = ta.rma(trVal, adxLen)
+plusDI   = 100.0 * ta.rma(plusDM, adxLen) / atrVal
+minusDI  = 100.0 * ta.rma(minusDM, adxLen) / atrVal
+dx       = 100.0 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adx      = ta.rma(dx, adxLen)
+
+// =====================
+// EMA RAPIDAS PARA 3m
+// =====================
+ema9  = ta.ema(close, 9)
+ema21 = ta.ema(close, 21)
+ema55 = ta.ema(close, 55)
+
+trendLong  = (ema9 > ema21) and (ema21 > ema55)
+trendShort = (ema9 < ema21) and (ema21 < ema55)
+
+// =====================
+// FILTRO MTF 15m
+// =====================
+ema20_15 = request.security(syminfo.tickerid, "15", ta.ema(close, 20), barmerge.gaps_off, barmerge.lookahead_off)
+ema50_15 = request.security(syminfo.tickerid, "15", ta.ema(close, 50), barmerge.gaps_off, barmerge.lookahead_off)
+
+mtfLong  = ema20_15 > ema50_15
+mtfShort = ema20_15 < ema50_15
+
+// =====================
+// RSI PULLBACK (entrada en retroceso, no sobreextendido)
+// =====================
+rsi = ta.rsi(close, 14)
+
+rsiPullLong  = (rsi >= rsiPBmin) and (rsi <= rsiPBmax) and (rsi > rsi[1])
+rsiPullShort = (rsi >= rsiPBmin) and (rsi <= rsiPBmax) and (rsi < rsi[1])
+
+// =====================
+// FILTRO VOLUMEN
+// =====================
+volMA     = ta.sma(volume, 20)
+volFilter = volume > volMA * volMult
+
+// =====================
+// VWAP
+// =====================
+vwapVal   = ta.vwap(hlc3)
+vwapLong  = close > vwapVal
+vwapShort = close < vwapVal
+
+// =====================
+// CVD DIFERENCIAL (no acumulativo)
+// Usa delta de vela en lugar de cum() ruidoso
+// =====================
+deltaVol  = volume * (close >= open ? 1.0 : -1.0)
+cvdSmooth = ta.sma(deltaVol, 10)
+cvdLong   = cvdSmooth > 0.0
+cvdShort  = cvdSmooth < 0.0
+
+// =====================
+// CONDICIONES FINALES
+// 6 filtros en largo / 6 en corto -> alta selectividad
+// =====================
+noPos = strategy.position_size == 0
+
+longCond  = noPos and trendLong  and mtfLong  and (adx > adxMin) and rsiPullLong  and volFilter and vwapLong  and cvdLong
+shortCond = noPos and trendShort and mtfShort and (adx > adxMin) and rsiPullShort and volFilter and vwapShort and cvdShort
+
+// =====================
+// ENTRADAS
+// =====================
+if longCond
+    strategy.entry("LONG", strategy.long)
+
+if shortCond
+    strategy.entry("SHORT", strategy.short)
+
+// =====================
+// SALIDAS FIJAS (sin trailing — estabiliza avg profit)
+// =====================
+entryP = strategy.position_avg_price
+
+if strategy.position_size > 0
+    strategy.exit("EXIT LONG", from_entry="LONG",
+                  limit=(entryP * (1.0 + tpPct / 100.0)),
+                  stop=(entryP * (1.0 - slPct / 100.0)))
+
+if strategy.position_size < 0
+    strategy.exit("EXIT SHORT", from_entry="SHORT",
+                  limit=(entryP * (1.0 - tpPct / 100.0)),
+                  stop=(entryP * (1.0 + slPct / 100.0)))
+
+// =====================
+// PLOTS
+// =====================
+plot(ema9,    color=color.yellow, linewidth=1, title="EMA9")
+plot(ema21,   color=color.green,  linewidth=1, title="EMA21")
+plot(ema55,   color=color.red,    linewidth=2, title="EMA55")
+plot(vwapVal, color=color.blue,   linewidth=1, title="VWAP")

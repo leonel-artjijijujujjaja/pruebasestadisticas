@@ -1,0 +1,76 @@
+//@version=5
+strategy("PRO CVD + ADX ACTIVE MODE", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+// ==========================
+// INDICADORES
+// ==========================
+
+// ADX (más permisivo)
+[plusDI, minusDI, adx] = ta.dmi(14, 14)
+adxFilter = adx > 12
+
+// CVD
+cvd = ta.cum(volume * (close - open))
+cvdMA = ta.sma(cvd, 20)
+cvdStrong = cvd > cvdMA
+cvdWeak = cvd < cvdMA
+
+// Tendencia
+ema50 = ta.ema(close, 50)
+trendLong = close > ema50
+trendShort = close < ema50
+
+// Breakout MÁS SUAVE
+breakoutLong = close > ta.highest(high, 5)
+breakoutShort = close < ta.lowest(low, 5)
+
+// ==========================
+// ENTRADAS (MÁS ACTIVAS)
+// ==========================
+
+// 🔥 clave: ya NO depende solo de breakout
+longCondition = (trendLong and cvdStrong) or breakoutLong
+shortCondition = (trendShort and cvdWeak) or breakoutShort
+
+// filtro final
+longCondition := longCondition and adxFilter
+shortCondition := shortCondition and adxFilter
+
+// ==========================
+// EJECUCIÓN
+// ==========================
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ==========================
+// RIESGO
+// ==========================
+
+tpPerc = 1.0 / 100
+slPerc = 0.5 / 100
+
+longTP = strategy.position_avg_price * (1 + tpPerc)
+longSL = strategy.position_avg_price * (1 - slPerc)
+
+shortTP = strategy.position_avg_price * (1 - tpPerc)
+shortSL = strategy.position_avg_price * (1 + slPerc)
+
+// ==========================
+// SALIDAS
+// ==========================
+
+if (strategy.position_size > 0)
+    strategy.exit("EXIT LONG", from_entry="LONG", limit=longTP, stop=longSL)
+
+if (strategy.position_size < 0)
+    strategy.exit("EXIT SHORT", from_entry="SHORT", limit=shortTP, stop=shortSL)
+
+// ==========================
+// VISUAL
+// ==========================
+
+plot(ema50, color=color.orange)

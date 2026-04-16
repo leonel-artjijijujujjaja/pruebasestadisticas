@@ -1,0 +1,129 @@
+//@version=5
+strategy("TUE PRO REALISTA + CVD", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ================= INPUTS =================
+length = input(14, "ADX Length")
+smoothing = input(10, "ADX Smoothing")
+adxMin = input(20, "ADX mínimo")
+
+macdfast = input(12)
+macdslow = input(26)
+macdsignal = input(9)
+
+cvdPeriod = input(20, "CVD Period")
+
+tpPerc = input.float(1.2, "Take Profit %") / 100
+slPerc = input.float(0.6, "Stop Loss %") / 100
+
+// ================= BASE =================
+[diplus, diminus, adx] = ta.dmi(length, smoothing)
+[macdline, signalline, histline] = ta.macd(close, macdfast, macdslow, macdsignal)
+
+longcheck = diplus > diminus and macdline > signalline
+shortcheck = diminus > diplus and macdline < signalline
+
+// ================= FILTROS =================
+
+// EMA 200
+ema200 = ta.ema(close, 200)
+trendLong = close > ema200
+trendShort = close < ema200
+
+// pendiente
+emaSlope = ema200 - ema200[10]
+trendSlopeLong = emaSlope > 0
+trendSlopeShort = emaSlope < 0
+
+// momentum
+emaFast = ta.ema(close, 3)
+emaSlow = ta.ema(close, 9)
+
+momentumLong = emaFast > emaSlow
+momentumShort = emaFast < emaSlow
+
+// ADX
+adxFilter = adx > adxMin
+
+// ================= CVD =================
+priceRange = high - low
+priceRange := priceRange == 0 ? 0.0001 : priceRange
+
+buying = volume * ((close - low) / priceRange)
+selling = volume * ((high - close) / priceRange)
+
+delta = buying - selling
+cvd = ta.ema(delta, cvdPeriod)
+
+cvdLong = cvd > cvd[1]
+cvdShort = cvd < cvd[1]
+
+// ================= VOLUMEN =================
+volSpike = volume > ta.sma(volume, 20) * 1.5
+
+bullBody = (close - open) / priceRange
+bearBody = (open - close) / priceRange
+
+strongBull = bullBody > 0.5
+strongBear = bearBody > 0.5
+
+// ================= VOLATILIDAD =================
+atr = ta.atr(14)
+minVolatility = atr > ta.sma(atr, 20)
+
+// ================= EVITAR SOBREEXTENSIÓN =================
+distanceFromEMA = math.abs(close - ema200) / ema200
+notExtended = distanceFromEMA < 0.02
+
+// ================= ESTRUCTURA =================
+breakHigh = high > high[1]
+breakLow = low < low[1]
+
+// ================= CONDICIONES =================
+longCondition =
+     longcheck and
+     trendLong and
+     trendSlopeLong and
+     momentumLong and
+     adxFilter and
+     minVolatility and
+     notExtended and
+     breakHigh and
+     ((volSpike and strongBull) or (cvdLong and strongBull))
+
+shortCondition =
+     shortcheck and
+     trendShort and
+     trendSlopeShort and
+     momentumShort and
+     adxFilter and
+     minVolatility and
+     notExtended and
+     breakLow and
+     ((volSpike and strongBear) or (cvdShort and strongBear))
+
+// ================= CONTROL DE VELA =================
+var int lastEntryBar = na
+
+if (longCondition and strategy.position_size == 0)
+    strategy.entry("Long", strategy.long)
+    lastEntryBar := bar_index
+
+if (shortCondition and strategy.position_size == 0)
+    strategy.entry("Short", strategy.short)
+    lastEntryBar := bar_index
+
+// ================= SALIDAS REALISTAS =================
+canExit = bar_index > lastEntryBar
+
+longTP = strategy.position_avg_price * (1 + tpPerc)
+longSL = strategy.position_avg_price * (1 - slPerc)
+
+shortTP = strategy.position_avg_price * (1 - tpPerc)
+shortSL = strategy.position_avg_price * (1 + slPerc)
+
+if (canExit)
+    strategy.exit("Exit Long", from_entry="Long", limit=longTP, stop=longSL)
+    strategy.exit("Exit Short", from_entry="Short", limit=shortTP, stop=shortSL)
+
+// ================= VISUAL =================
+plot(ema200, color=color.yellow, linewidth=2)

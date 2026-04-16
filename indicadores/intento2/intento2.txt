@@ -1,0 +1,133 @@
+//@version=5
+strategy("TUE PRO + CVD (High Quality 1%)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ================= INPUTS =================
+length = input(14, "ADX Length")
+smoothing = input(10, "ADX Smoothing")
+adxMin = input(20, "ADX mínimo")
+
+macdfast = input(12)
+macdslow = input(26)
+macdsignal = input(9)
+
+useEMA = input.bool(true, "Filtro EMA 200")
+useMomentum = input.bool(true, "Filtro EMA 3/9")
+
+cvdPeriod = input(20, "CVD Period")
+
+tpPerc = input.float(1.0, "Take Profit %") / 100
+slPerc = input.float(1.0, "Stop Loss %") / 100
+
+// ================= BASE =================
+[diplus, diminus, adx] = ta.dmi(length, smoothing)
+[macdline, signalline, histline] = ta.macd(close, macdfast, macdslow, macdsignal)
+
+longcheck = diplus > diminus and macdline > signalline
+shortcheck = diminus > diplus and macdline < signalline
+
+// ================= FILTROS =================
+
+// EMA 200
+ema200 = ta.ema(close, 200)
+trendLong = close > ema200
+trendShort = close < ema200
+
+// pendiente EMA (filtro clave)
+emaSlope = ema200 - ema200[10]
+trendSlopeLong = emaSlope > 0
+trendSlopeShort = emaSlope < 0
+
+// EMA 3/9 (momentum)
+emaFast = ta.ema(close, 3)
+emaSlow = ta.ema(close, 9)
+
+momentumLong = emaFast > emaSlow
+momentumShort = emaFast < emaSlow
+
+// ADX
+adxFilter = adx > adxMin
+
+// ================= CVD =================
+priceRange = high - low
+priceRange := priceRange == 0 ? 0.0001 : priceRange
+
+buying = volume * ((close - low) / priceRange)
+selling = volume * ((high - close) / priceRange)
+
+delta = buying - selling
+cvd = ta.ema(delta, cvdPeriod)
+
+cvdLong = cvd > cvd[1]
+cvdShort = cvd < cvd[1]
+
+// ================= VOLUMEN / FUERZA =================
+
+volSpike = volume > ta.sma(volume, 20) * 1.5
+
+bullBody = (close - open) / priceRange
+bearBody = (open - close) / priceRange
+
+strongBull = bullBody > 0.6
+strongBear = bearBody > 0.6
+
+// ================= ESTRUCTURA =================
+
+breakHigh = high > high[1]
+breakLow = low < low[1]
+
+// ================= CONTEXTO =================
+
+trendOKLong = (not useEMA or trendLong)
+trendOKShort = (not useEMA or trendShort)
+
+momentumOKLong = (not useMomentum or momentumLong)
+momentumOKShort = (not useMomentum or momentumShort)
+
+// MACD anticipado
+macdEarlyLong = histline > histline[1]
+macdEarlyShort = histline < histline[1]
+
+// ================= CONDICIONES FINALES =================
+
+longCondition =
+     longcheck and
+     trendOKLong and
+     momentumOKLong and
+     macdEarlyLong and
+     adxFilter and
+     trendSlopeLong and
+     breakHigh and
+     ((volSpike and strongBull) or (cvdLong and strongBull))
+
+shortCondition =
+     shortcheck and
+     trendOKShort and
+     momentumOKShort and
+     macdEarlyShort and
+     adxFilter and
+     trendSlopeShort and
+     breakLow and
+     ((volSpike and strongBear) or (cvdShort and strongBear))
+
+// ================= ENTRADAS =================
+
+if (longCondition)
+    strategy.entry("Long", strategy.long)
+
+if (shortCondition)
+    strategy.entry("Short", strategy.short)
+
+// ================= SALIDAS =================
+
+longTP = strategy.position_avg_price * (1 + tpPerc)
+longSL = strategy.position_avg_price * (1 - slPerc)
+
+shortTP = strategy.position_avg_price * (1 - tpPerc)
+shortSL = strategy.position_avg_price * (1 + slPerc)
+
+strategy.exit("Exit Long", from_entry="Long", limit=longTP, stop=longSL)
+strategy.exit("Exit Short", from_entry="Short", limit=shortTP, stop=shortSL)
+
+// ================= VISUAL =================
+
+plot(ema200, color=color.yellow, linewidth=2)

@@ -1,0 +1,54 @@
+//@version=5
+strategy("PRO CVD + ADX (1%)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+// ===== INPUTS =====
+emaLen     = input.int(200, "EMA Tendencia")
+adxMin     = input.int(20, "ADX mínimo")
+tpPerc     = input.float(1.0, "Take Profit %") / 100
+cvdPeriod  = input.int(10, "CVD EMA")
+minFilters = input.int(1, "Filtros mínimos (0-2)")
+
+// ===== EMA =====
+ema200 = ta.ema(close, emaLen)
+trendLong  = close > ema200
+trendShort = close < ema200
+
+// ===== ADX =====
+[_, _, adx] = ta.dmi(14, 14)
+
+// ===== CVD =====
+priceRange = high - low
+priceRange := priceRange == 0 ? 0.0001 : priceRange
+
+buying  = volume * ((close - low) / priceRange)
+selling = volume * ((high - close) / priceRange)
+delta   = buying - selling
+cvd     = ta.ema(delta, cvdPeriod)
+
+cvdLong  = cvd > cvd[1]
+cvdShort = cvd < cvd[1]
+
+// ===== FILTROS (ARREGLADO) =====
+filtersLong  = (adx > adxMin ? 1 : 0) + (cvdLong ? 1 : 0)
+filtersShort = (adx > adxMin ? 1 : 0) + (cvdShort ? 1 : 0)
+
+// ===== CONDICIONES =====
+longCondition  = trendLong  and filtersLong  >= minFilters
+shortCondition = trendShort and filtersShort >= minFilters
+
+// ===== ENTRADAS =====
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ===== TAKE PROFIT =====
+strategy.exit("TP LONG",  from_entry="LONG",  limit=close * (1 + tpPerc))
+strategy.exit("TP SHORT", from_entry="SHORT", limit=close * (1 - tpPerc))
+
+// ===== VISUAL =====
+plot(ema200, color=color.yellow)
+
+plotshape(longCondition, location=location.belowbar, color=color.green, style=shape.labelup, text="BUY")
+plotshape(shortCondition, location=location.abovebar, color=color.red, style=shape.labeldown, text="SELL")

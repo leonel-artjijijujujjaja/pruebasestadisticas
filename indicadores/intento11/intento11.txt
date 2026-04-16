@@ -1,0 +1,80 @@
+//@version=5
+strategy("PRO CVD + ADX (BALANCED MODE)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ================= INDICADORES =================
+
+// EMA
+ema = ta.ema(close, 200)
+
+// ATR (para SL dinámico)
+atr = ta.atr(14)
+
+// ADX manual
+adxLen = 14
+up = ta.change(high)
+down = -ta.change(low)
+plusDM = (up > down and up > 0) ? up : 0
+minusDM = (down > up and down > 0) ? down : 0
+trur = ta.rma(ta.tr, adxLen)
+plusDI = 100 * ta.rma(plusDM, adxLen) / trur
+minusDI = 100 * ta.rma(minusDM, adxLen) / trur
+dx = 100 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adx = ta.rma(dx, adxLen)
+
+// MACD
+[macdLine, signalLine, _] = ta.macd(close, 12, 26, 9)
+
+// ================= CVD =================
+priceDelta = close - open
+cvd = ta.cum(volume * priceDelta)
+
+// ================= FILTROS =================
+
+trendLong = close > ema
+trendShort = close < ema
+
+strongTrend = adx > 20
+
+momentumLong = macdLine > signalLine
+momentumShort = macdLine < signalLine
+
+cvdUp = cvd > cvd[1]
+cvdDown = cvd < cvd[1]
+
+// Evitar lateral
+volatility = atr > ta.sma(atr, 20)
+
+// ================= ENTRADAS =================
+
+longCondition = trendLong and strongTrend and momentumLong and cvdUp and volatility
+shortCondition = trendShort and strongTrend and momentumShort and cvdDown and volatility
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ================= GESTIÓN =================
+
+// SL dinámico
+longSL = strategy.position_avg_price - atr * 1.5
+shortSL = strategy.position_avg_price + atr * 1.5
+
+// TP parcial (1%)
+longTP1 = strategy.position_avg_price * 1.01
+shortTP1 = strategy.position_avg_price * 0.99
+
+// TP extendido (3%)
+longTP2 = strategy.position_avg_price * 1.03
+shortTP2 = strategy.position_avg_price * 0.97
+
+// ================= SALIDAS =================
+
+// Parcial
+strategy.exit("TP1 LONG", from_entry="LONG", limit=longTP1, qty_percent=50)
+strategy.exit("TP1 SHORT", from_entry="SHORT", limit=shortTP1, qty_percent=50)
+
+// Runner
+strategy.exit("TP2 LONG", from_entry="LONG", limit=longTP2, stop=longSL)
+strategy.exit("TP2 SHORT", from_entry="SHORT", limit=shortTP2, stop=shortSL)

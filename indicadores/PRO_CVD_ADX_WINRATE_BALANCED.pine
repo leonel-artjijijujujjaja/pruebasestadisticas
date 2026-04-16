@@ -1,0 +1,87 @@
+//@version=5
+strategy("PRO CVD + ADX WINRATE BALANCED FIXED", overlay=true, initial_capital=10000)
+
+// =====================
+// ADX MANUAL
+// =====================
+length = 14
+
+upMove = high - high[1]
+downMove = low[1] - low
+
+plusDM = (upMove > downMove and upMove > 0) ? upMove : 0
+minusDM = (downMove > upMove and downMove > 0) ? downMove : 0
+
+tr = ta.tr(true)
+atr = ta.rma(tr, length)
+
+plusDI = 100 * ta.rma(plusDM, length) / atr
+minusDI = 100 * ta.rma(minusDM, length) / atr
+
+dx = 100 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adx = ta.rma(dx, length)
+
+adxFilter = adx > 20
+
+// =====================
+// TENDENCIA
+// =====================
+emaFast = ta.ema(close, 50)
+emaSlow = ta.ema(close, 200)
+
+trendLong = emaFast > emaSlow
+trendShort = emaFast < emaSlow
+
+// =====================
+// RSI
+// =====================
+rsi = ta.rsi(close, 14)
+rsiLong = rsi > 55
+rsiShort = rsi < 45
+
+// =====================
+// CVD
+// =====================
+cvd = ta.cum(volume * (close - open))
+cvdMA = ta.sma(cvd, 20)
+
+cvdLong = cvd > cvdMA
+cvdShort = cvd < cvdMA
+
+// =====================
+// VOLATILIDAD
+// =====================
+volatility = atr > ta.sma(atr, 20)
+
+// =====================
+// ENTRADAS
+// =====================
+longCondition = trendLong and adxFilter and rsiLong and cvdLong and volatility
+shortCondition = trendShort and adxFilter and rsiShort and cvdShort and volatility
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// =====================
+// SALIDAS (FIX ERROR)
+// =====================
+tp = 1.5
+sl = 0.6
+trail = 0.5
+
+// LONG (TODO en una línea = sin error)
+if (strategy.position_size > 0)
+    strategy.exit("EXIT LONG", from_entry="LONG", profit=close * tp / 100, loss=close * sl / 100, trail_points=close * trail / 100)
+
+// SHORT
+if (strategy.position_size < 0)
+    strategy.exit("EXIT SHORT", from_entry="SHORT", profit=close * tp / 100, loss=close * sl / 100, trail_points=close * trail / 100)
+
+// =====================
+// PLOTS
+// =====================
+plot(emaFast, color=color.green)
+plot(emaSlow, color=color.red)

@@ -1,0 +1,292 @@
+//@version=5
+strategy("HIGH WINRATE SCALPER v8 [COX+DUX]", overlay=true,
+         initial_capital=10000,
+         commission_type=strategy.commission.percent,
+         commission_value=0.05,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=100,
+         max_bars_back=500)
+
+// =====================
+// MATEMATICA
+// TP=4% | SL=0.8% | R:R=5
+// WR 55%: 0.55*4 - 0.45*0.8 = 1.84% avg
+// WR 60%: 0.60*4 - 0.40*0.8 = 2.08% avg  OBJETIVO
+// WR 65%: 0.65*4 - 0.35*0.8 = 2.32% avg
+// ENTRADAS: Steve Cox (SMC) + Steven Dux (Momentum)
+// Cox aporta: zonas clave (liqSweep, FVG, OrderBlock, Premium/Discount)
+// Dux aporta: timing (PanicDip, VolumeClimax, Overextension, PDH/PDL)
+// Ambos deben alinearse para entrar
+// =====================
+
+// =====================
+// INPUTS - STEVE COX (SMC)
+// =====================
+swing_len   = input.int(10,   "Swing Lookback",         minval=3)
+fvg_min_pct = input.float(0.1,"FVG minimo %",           minval=0.03, step=0.03)
+
+// =====================
+// INPUTS - STEVEN DUX
+// =====================
+panic_bars  = input.int(6,    "Barras para medir panico", minval=3)
+panic_pct   = input.float(1.5,"% caida/subida rapida",    minval=0.5, step=0.5)
+vol_spike   = input.float(2.0,"Multiplo volumen spike",   minval=1.2, step=0.1)
+ext_pct     = input.float(1.5,"% extension VWAP short",   minval=0.5, step=0.5)
+rsi_ob      = input.int(72,   "RSI sobrecomprado",        minval=60, maxval=85)
+rsi_os      = input.int(28,   "RSI sobrevendido",         minval=15, maxval=40)
+
+// =====================
+// INPUTS - FILTROS
+// =====================
+usaKZ      = input.bool(true, "Solo Kill Zones")
+use_macro  = input.bool(true, "Filtro EMA50 Diaria")
+usaHTF4H   = input.bool(true, "Filtro HTF 4H HMA20")
+
+// =====================
+// INPUTS - SALIDAS
+// =====================
+tpPct = input.float(4.0, "TP %", minval=2.0, maxval=10.0, step=0.5)
+slPct = input.float(0.8, "SL %", minval=0.3, maxval=3.0,  step=0.1)
+
+// =====================
+// KILL ZONES (UTC)
+// =====================
+hUTC     = hour(time, "UTC")
+inLondon = hUTC >= 7  and hUTC < 10
+inNY     = hUTC >= 13 and hUTC < 16
+inAsia   = hUTC >= 0  and hUTC < 3
+inKZ     = inLondon or inNY or inAsia
+kzPass   = (not usaKZ) or inKZ
+
+// =====================
+// MACRO DIARIO + HTF 4H
+// =====================
+ema50_d  = request.security(syminfo.tickerid, "D",   ta.ema(close, 50), barmerge.gaps_off, barmerge.lookahead_off)
+close_d  = request.security(syminfo.tickerid, "D",   close,             barmerge.gaps_off, barmerge.lookahead_off)
+close_4h = request.security(syminfo.tickerid, "240", close,             barmerge.gaps_off, barmerge.lookahead_off)
+
+hma20_4h_src(src, len) => ta.wma(2 * ta.wma(src, math.round(len / 2)) - ta.wma(src, len), math.round(math.sqrt(len)))
+hma_4h = request.security(syminfo.tickerid, "240", hma20_4h_src(close, 20), barmerge.gaps_off, barmerge.lookahead_off)
+
+macro_bull = close_d  > ema50_d
+macro_bear = close_d  < ema50_d
+htf_bull   = close_4h > hma_4h
+htf_bear   = close_4h < hma_4h
+macro_ok_l = (not use_macro) or macro_bull
+macro_ok_s = (not use_macro) or macro_bear
+htf_ok_l   = (not usaHTF4H)  or htf_bull
+htf_ok_s   = (not usaHTF4H)  or htf_bear
+
+// =====================
+// SWING HIGHS / LOWS (Steve Cox - estructura de mercado)
+// =====================
+swing_hi = ta.pivothigh(high, swing_len, swing_len)
+swing_lo = ta.pivotlow(low,  swing_len, swing_len)
+
+var float last_hi = na
+var float last_lo = na
+if not na(swing_hi)
+    last_hi := swing_hi
+if not na(swing_lo)
+    last_lo := swing_lo
+
+// Liquidity Sweep: precio barre el swing y cierra al otro lado
+bull_sweep = not na(last_lo) and low < last_lo and close > last_lo
+bear_sweep = not na(last_hi) and high > last_hi and close < last_hi
+
+// =====================
+// FVG - FAIR VALUE GAP (Steve Cox)
+// Desequilibrio de 3 velas: hueco entre vela 1 y vela 3
+// =====================
+fvg_min      = close * fvg_min_pct / 100
+bull_fvg_now = (low - high[2]) >= fvg_min
+bear_fvg_now = (low[2] - high) >= fvg_min
+
+var float bfvg_top = na
+var float bfvg_bot = na
+var float sfvg_top = na
+var float sfvg_bot = na
+
+if bull_fvg_now
+    bfvg_top := low
+    bfvg_bot := high[2]
+if bear_fvg_now
+    sfvg_top := low[2]
+    sfvg_bot := high
+
+in_bull_fvg = not na(bfvg_bot) and close >= bfvg_bot and close <= bfvg_top
+in_bear_fvg = not na(sfvg_bot) and close <= sfvg_top and close >= sfvg_bot
+
+// =====================
+// ORDER BLOCK (Steve Cox)
+// Ultima vela opuesta antes de movimiento impulsivo
+// =====================
+imp_up   = (close - close[5]) / close[5] * 100 > 0.8
+imp_down = (close[5] - close) / close[5] * 100 > 0.8
+
+var float bull_ob_hi = na
+var float bull_ob_lo = na
+var float bear_ob_hi = na
+var float bear_ob_lo = na
+
+if imp_up
+    for i = 1 to 5
+        if close[i] < open[i]
+            bull_ob_hi := high[i]
+            bull_ob_lo := low[i]
+            break
+
+if imp_down
+    for i = 1 to 5
+        if close[i] > open[i]
+            bear_ob_hi := high[i]
+            bear_ob_lo := low[i]
+            break
+
+in_bull_ob = not na(bull_ob_hi) and close >= bull_ob_lo and close <= bull_ob_hi
+in_bear_ob = not na(bear_ob_hi) and close >= bear_ob_lo and close <= bear_ob_hi
+
+// Cox zona clave: sweep O FVG O OB
+cox_long_zone  = bull_sweep or in_bull_fvg or in_bull_ob
+cox_short_zone = bear_sweep or in_bear_fvg or in_bear_ob
+
+// =====================
+// VWAP + RSI + VOLUMEN
+// =====================
+vwap_val = ta.vwap(hlc3)
+rsi_val  = ta.rsi(close, 14)
+vol_avg  = ta.sma(volume, 20)
+atr14    = ta.atr(14)
+
+// =====================
+// DUX PATRON 1: PANIC DIP BUY
+// Precio cayo rapido con volumen alto -> estabilizacion -> rebote
+// =====================
+price_drop_pct = (close[panic_bars] - close) / close[panic_bars] * 100
+vol_on_drop    = ta.highest(volume, panic_bars) > vol_avg * vol_spike
+panic_dip      = price_drop_pct >= panic_pct and vol_on_drop
+body_pct_dux   = math.abs(close - open) / close * 100
+lower_wick_pct = (math.min(close, open) - low) / close * 100
+stabilize_bull = body_pct_dux < 0.4 or lower_wick_pct > body_pct_dux * 1.2 or (close > open and body_pct_dux < 0.6)
+dux_panic_buy  = panic_dip and stabilize_bull and rsi_val <= rsi_os + 15
+
+// =====================
+// DUX PATRON 2: OVEREXTENSION SHORT
+// Precio subio demasiado lejos de VWAP -> primera vela roja = short
+// =====================
+price_rise_pct  = (close - close[panic_bars]) / close[panic_bars] * 100
+vol_on_rise     = ta.highest(volume, panic_bars) > vol_avg * vol_spike
+ext_above_vwap  = (close - vwap_val) / vwap_val * 100 >= ext_pct
+overextended    = price_rise_pct >= panic_pct and vol_on_rise and ext_above_vwap
+first_red       = close < open and close < close[1]
+dux_ovext_short = overextended and (first_red or rsi_val >= rsi_ob)
+
+// =====================
+// DUX PATRON 3: VOLUME CLIMAX REVERSAL
+// Volumen extremo (climax) -> agotamiento -> inversion
+// =====================
+vol_climax      = volume > vol_avg * (vol_spike * 1.5)
+upper_wick_dux  = (high - math.max(close, open)) / close * 100
+bear_climax_rev = vol_climax and close < open and lower_wick_pct > 0.3 and rsi_val < 35
+bull_climax_rev = vol_climax and close > open and upper_wick_dux > 0.3 and rsi_val > 65
+
+// =====================
+// DUX PATRON 4: PDH/PDL BOUNCE
+// Precio reacciona al maximo/minimo del dia anterior
+// =====================
+pdh      = request.security(syminfo.tickerid, "D", high[1], barmerge.gaps_off, barmerge.lookahead_off)
+pdl      = request.security(syminfo.tickerid, "D", low[1],  barmerge.gaps_off, barmerge.lookahead_off)
+near_pdl = math.abs(close - pdl) / pdl * 100 < 0.3
+near_pdh = math.abs(close - pdh) / pdh * 100 < 0.3
+
+// =====================
+// PREMIUM / DISCOUNT (Steve Cox)
+// Solo comprar en descuento (bajo mitad del rango 30 barras)
+// Solo vender en premium (sobre mitad del rango)
+// =====================
+r_hi        = ta.highest(high, 30)
+r_lo        = ta.lowest(low,   30)
+r_mid       = (r_hi + r_lo) / 2
+in_discount = close < r_mid
+in_premium  = close > r_mid
+
+// =====================
+// CONFIRMACION DE VELA
+// =====================
+body2       = math.abs(close - open)
+lower_wick2 = math.min(close, open) - low
+upper_wick2 = high - math.max(close, open)
+bull_confirm = (lower_wick2 >= body2 * 1.2 and close > open) or (close > open and close > high[1]) or (rsi_val < rsi_os + 10 and close > open)
+bear_confirm = (upper_wick2 >= body2 * 1.2 and close < open) or (close < open and close < low[1]) or (rsi_val > rsi_ob - 10 and close < open)
+
+// =====================
+// SEÑAL COX + DUX
+// Cox identifica la ZONA, Dux confirma el TIMING
+// =====================
+dux_long_trigger  = dux_panic_buy or bear_climax_rev or near_pdl
+dux_short_trigger = dux_ovext_short or bull_climax_rev or near_pdh
+
+// Señal completa: macro + htf + zona Cox + timing Dux + confirmacion vela + zona precio
+long_signal  = macro_ok_l and htf_ok_l and cox_long_zone and dux_long_trigger and bull_confirm and in_discount
+short_signal = macro_ok_s and htf_ok_s and cox_short_zone and dux_short_trigger and bear_confirm and in_premium
+
+// Bonus KZ: en Kill Zone se relaja (Cox O Dux, no ambos obligatorio)
+long_kz_bonus  = inKZ and macro_ok_l and htf_ok_l and in_discount and bull_confirm and (cox_long_zone or dux_long_trigger)
+short_kz_bonus = inKZ and macro_ok_s and htf_ok_s and in_premium  and bear_confirm and (cox_short_zone or dux_short_trigger)
+
+long_final  = long_signal  or long_kz_bonus
+short_final = short_signal or short_kz_bonus
+
+// =====================
+// CONDICIONES FINALES
+// =====================
+noPos     = strategy.position_size == 0
+longCond  = noPos and barstate.isconfirmed and kzPass and long_final
+shortCond = noPos and barstate.isconfirmed and kzPass and short_final
+
+// =====================
+// ENTRADAS
+// =====================
+if longCond
+    strategy.entry("LONG", strategy.long)
+
+if shortCond
+    strategy.entry("SHORT", strategy.short)
+
+// =====================
+// SALIDAS TP=4% SL=0.8%
+// WR 60% necesario para avg >= 2%
+// =====================
+entryP = strategy.position_avg_price
+
+if strategy.position_size > 0
+    strategy.exit("EXIT LONG",  from_entry="LONG",  limit=entryP * (1.0 + tpPct / 100.0), stop=entryP * (1.0 - slPct / 100.0))
+
+if strategy.position_size < 0
+    strategy.exit("EXIT SHORT", from_entry="SHORT", limit=entryP * (1.0 - tpPct / 100.0), stop=entryP * (1.0 + slPct / 100.0))
+
+// =====================
+// BGCOLOR
+// =====================
+bgcolor(inLondon    ? color.new(color.blue,   92) : na, title="KZ London")
+bgcolor(inNY        ? color.new(color.purple, 92) : na, title="KZ NY")
+bgcolor(inAsia      ? color.new(color.teal,   92) : na, title="KZ Asia")
+bgcolor(macro_bull  ? color.new(color.green,  97) : macro_bear ? color.new(color.red, 97) : na, title="Macro")
+
+// =====================
+// PLOTS
+// =====================
+plot(last_hi,  "Swing Hi", color=color.new(color.red,   40), linewidth=1, style=plot.style_stepline)
+plot(last_lo,  "Swing Lo", color=color.new(color.lime,  40), linewidth=1, style=plot.style_stepline)
+plot(vwap_val, "VWAP",     color=color.new(color.purple,20), linewidth=2)
+plot(pdh,      "PDH",      color=color.new(color.orange,30), linewidth=1, style=plot.style_stepline)
+plot(pdl,      "PDL",      color=color.new(color.aqua,  30), linewidth=1, style=plot.style_stepline)
+plot(r_mid,    "Range Mid",color=color.new(color.gray,  60), linewidth=1, style=plot.style_stepline)
+
+plotshape(bull_sweep,      "Sweep L",   shape.triangleup,   location.belowbar, color.new(color.aqua,  15), size=size.small)
+plotshape(bear_sweep,      "Sweep S",   shape.triangledown, location.abovebar, color.new(color.yellow,15), size=size.small)
+plotshape(dux_panic_buy,   "Panic L",   shape.circle,       location.belowbar, color.new(color.lime,  20), size=size.tiny)
+plotshape(dux_ovext_short, "Ext S",     shape.circle,       location.abovebar, color.new(color.red,   20), size=size.tiny)
+plotshape(vol_climax,      "Vol Clmx",  shape.diamond,      location.belowbar, color.new(color.yellow,15), size=size.tiny)
+plotshape(in_bull_fvg,     "FVG L",     shape.labelup,      location.belowbar, color.new(color.teal,  30), size=size.tiny)
+plotshape(in_bear_fvg,     "FVG S",     shape.labeldown,    location.abovebar, color.new(color.orange,30), size=size.tiny)

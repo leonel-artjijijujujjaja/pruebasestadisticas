@@ -1,0 +1,85 @@
+//@version=5
+strategy("PRO CVD + ADX (2% PROFIT MODE)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ================= INDICADORES =================
+
+// EMA tendencia
+ema = ta.ema(close, 200)
+
+// ADX manual (porque ta.adx falla en algunas versiones)
+adxLen = 14
+up = ta.change(high)
+down = -ta.change(low)
+plusDM = (up > down and up > 0) ? up : 0
+minusDM = (down > up and down > 0) ? down : 0
+trur = ta.rma(ta.tr, adxLen)
+plusDI = 100 * ta.rma(plusDM, adxLen) / trur
+minusDI = 100 * ta.rma(minusDM, adxLen) / trur
+dx = 100 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adx = ta.rma(dx, adxLen)
+
+// MACD
+[macdLine, signalLine, _] = ta.macd(close, 12, 26, 9)
+
+// ================= CVD =================
+priceDelta = close - open
+volDelta = volume * priceDelta
+cvd = ta.cum(volDelta)
+
+// ================= FILTROS =================
+
+// Tendencia fuerte
+trendLong = close > ema
+trendShort = close < ema
+
+strongTrend = adx > 25
+
+// Momentum
+momentumLong = macdLine > signalLine
+momentumShort = macdLine < signalLine
+
+// CVD dirección
+cvdUp = cvd > cvd[1]
+cvdDown = cvd < cvd[1]
+
+// Volumen fuerte
+volFilter = volume > ta.sma(volume, 20)
+
+// ================= ENTRADAS =================
+
+longCondition = trendLong and strongTrend and momentumLong and cvdUp and volFilter
+shortCondition = trendShort and strongTrend and momentumShort and cvdDown and volFilter
+
+// ================= EJECUCIÓN =================
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ================= GESTIÓN PROFIT (CLAVE) =================
+
+// Stop amplio (evitar ruido)
+longStop = strategy.position_avg_price * 0.99
+shortStop = strategy.position_avg_price * 1.01
+
+// Activación trailing SOLO después de +1%
+longTrailStart = strategy.position_avg_price * 1.01
+shortTrailStart = strategy.position_avg_price * 0.99
+
+// Trailing grande para dejar correr
+longTrail = close * 0.015   // 1.5%
+shortTrail = close * 0.015
+
+// ================= SALIDAS =================
+
+strategy.exit("EXIT LONG", from_entry="LONG",
+     stop=longStop,
+     trail_points=longTrail,
+     trail_offset=longTrail)
+
+strategy.exit("EXIT SHORT", from_entry="SHORT",
+     stop=shortStop,
+     trail_points=shortTrail,
+     trail_offset=shortTrail)

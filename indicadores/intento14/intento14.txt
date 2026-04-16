@@ -1,0 +1,56 @@
+//@version=5
+strategy("PRO BREAKOUT 2%+ (REAL)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+//================ INDICADORES =================//
+
+ema200 = ta.ema(close, 200)
+atr = ta.atr(14)
+
+// Rango de ruptura
+highestHigh = ta.highest(high, 20)
+lowestLow = ta.lowest(low, 20)
+
+//================ FILTROS =================//
+
+trendLong = close > ema200
+trendShort = close < ema200
+
+// Volatilidad fuerte (clave)
+volatility = atr > ta.sma(atr, 20)
+
+//================ ENTRADAS =================//
+
+longCondition = trendLong and close > highestHigh[1] and volatility
+shortCondition = trendShort and close < lowestLow[1] and volatility
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+//================ GESTIÓN =================//
+
+// 🔥 Aquí está la magia
+slATR = atr * 1.2
+trailATR = atr * 2.5
+
+// LONG
+strategy.exit("EXIT LONG",
+     from_entry="LONG",
+     stop=strategy.position_avg_price - slATR,
+     trail_points=trailATR,
+     trail_offset=trailATR)
+
+// SHORT
+strategy.exit("EXIT SHORT",
+     from_entry="SHORT",
+     stop=strategy.position_avg_price + slATR,
+     trail_points=trailATR,
+     trail_offset=trailATR)
+
+//================ VISUAL =================//
+
+plot(ema200, color=color.orange)
+plot(highestHigh, color=color.green)
+plot(lowestLow, color=color.red)

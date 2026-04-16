@@ -1,0 +1,218 @@
+//@version=6
+indicator("NO REVERSE SCALPER v4 TAO — 3m + MTF 15m/1h", overlay=true, max_labels_count=300)
+
+// ═══════════════════════════════════════════════════════════════
+// INPUTS
+// ═══════════════════════════════════════════════════════════════
+groupCore = "Core"
+atrLen          = input.int(12, "ATR Length", minval=5, group=groupCore)
+roomLookback    = input.int(28, "Room Lookback", minval=20, maxval=80, group=groupCore)
+minRoomPct      = input.float(0.8, "Minimum Room %", minval=0.2, step=0.1, group=groupCore) / 100.0
+scoreThreshold  = input.int(7, "Score Threshold", minval=4, maxval=13, group=groupCore)
+showScoreLabel  = input.bool(true, "Show Score Label", group=groupCore)
+
+groupMomentum = "Momentum"
+minBodyAtr       = input.float(0.20, "Min Body vs ATR", minval=0.1, step=0.05, group=groupMomentum)
+useThreeBars     = input.bool(false, "Require 3 Bars", group=groupMomentum)
+accelFactor      = input.float(0.85, "Acceleration Factor", minval=0.7, maxval=1.2, step=0.05, group=groupMomentum)
+
+groupVolume = "Volume"
+zVolMin          = input.float(1.0, "Min Z-Score Volume", minval=0.0, step=0.1, group=groupVolume)
+zVolStrong       = input.float(1.8, "Strong Z-Score Volume", minval=0.5, step=0.1, group=groupVolume)
+useVolumeFilter  = input.bool(true, "Use Volume Filter", group=groupVolume)
+
+groupVolatility = "Volatility"
+useVolatilityFilter = input.bool(true, "Use Volatility Filter", group=groupVolatility)
+atrExpansionMult    = input.float(0.95, "ATR vs ATR SMA Mult", minval=0.7, step=0.05, group=groupVolatility)
+rangeExpansionMult  = input.float(0.80, "Range vs Range SMA Mult", minval=0.5, step=0.05, group=groupVolatility)
+
+groupTrend = "Trend"
+localFastLen     = input.int(3, "Local EMA Fast (3m)", minval=2, group=groupTrend)
+localSlowLen     = input.int(9, "Local EMA Slow (3m)", minval=3, group=groupTrend)
+htfFastLen       = input.int(20, "HTF EMA Fast (15m/1h)", minval=5, group=groupTrend)
+htfSlowLen       = input.int(50, "HTF EMA Slow (15m/1h)", minval=10, group=groupTrend)
+useTrendFilter   = input.bool(true, "Use MTF Trend Filter", group=groupTrend)
+use1HFilter      = input.bool(true, "Require 1H Alignment", group=groupTrend)
+useLocalTrend    = input.bool(true, "Require Local EMA 3/9", group=groupTrend)
+
+groupBreakout = "Breakout"
+useBreakoutFilter = input.bool(true, "Use Breakout Filter", group=groupBreakout)
+breakoutAtrMin    = input.float(0.10, "Min Breakout vs ATR", minval=0.0, step=0.05, group=groupBreakout)
+strongBreakoutAtr = input.float(0.20, "Strong Breakout vs ATR", minval=0.05, step=0.05, group=groupBreakout)
+closeNearPct      = input.float(0.45, "Close Near Extreme %", minval=0.1, maxval=0.8, step=0.05, group=groupBreakout)
+
+groupExtension = "Extension"
+useExtensionFilter = input.bool(true, "Use Extension Filter", group=groupExtension)
+extensionLimit     = input.float(3.8, "Max Distance From EMA50 (ATR)", minval=1.0, step=0.25, group=groupExtension)
+
+groupRoom = "Room"
+useRoomFilter    = input.bool(true, "Use 1% Room Filter", group=groupRoom)
+
+groupMode = "Mode"
+strictMode = input.bool(false, "Strict Mode", group=groupMode)
+
+// ═══════════════════════════════════════════════════════════════
+// CORE METRICS
+// ═══════════════════════════════════════════════════════════════
+atr = ta.atr(atrLen)
+atrSma = ta.sma(atr, 20)
+barRange = high - low
+rangeSma = ta.sma(barRange, 20)
+
+emaLocalFast = ta.ema(close, localFastLen)
+emaLocalSlow = ta.ema(close, localSlowLen)
+emaAnchor50 = ta.ema(close, 50)
+
+volMean = ta.sma(volume, 20)
+volDev = ta.stdev(volume, 20)
+zVol = volDev == 0.0 ? 0.0 : (volume - volMean) / volDev
+
+distanceFromMean = (close - emaAnchor50) / math.max(atr, syminfo.mintick)
+notOverextended = math.abs(distanceFromMean) <= extensionLimit
+
+recentHigh = ta.highest(high, roomLookback)[1]
+recentLow = ta.lowest(low, roomLookback)[1]
+recentRangePct = (recentHigh - recentLow) / math.max(close, syminfo.mintick)
+enoughHistory = not na(recentHigh) and not na(recentLow)
+
+roomLong = enoughHistory and (close < recentHigh ? (recentHigh - close) / close >= minRoomPct : recentRangePct >= minRoomPct)
+roomShort = enoughHistory and (close > recentLow ? (close - recentLow) / close >= minRoomPct : recentRangePct >= minRoomPct)
+
+// ═══════════════════════════════════════════════════════════════
+// MULTI-TIMEFRAME TREND
+// ═══════════════════════════════════════════════════════════════
+ema20_15 = request.security(syminfo.tickerid, "15", ta.ema(close, htfFastLen), lookahead=barmerge.lookahead_off)
+ema50_15 = request.security(syminfo.tickerid, "15", ta.ema(close, htfSlowLen), lookahead=barmerge.lookahead_off)
+ema20_60 = request.security(syminfo.tickerid, "60", ta.ema(close, htfFastLen), lookahead=barmerge.lookahead_off)
+ema50_60 = request.security(syminfo.tickerid, "60", ta.ema(close, htfSlowLen), lookahead=barmerge.lookahead_off)
+
+trend15Long = ema20_15 > ema50_15
+trend15Short = ema20_15 < ema50_15
+trend60Long = ema20_60 > ema50_60
+trend60Short = ema20_60 < ema50_60
+trendLocalLong = emaLocalFast > emaLocalSlow and emaLocalFast > emaLocalFast[1]
+trendLocalShort = emaLocalFast < emaLocalSlow and emaLocalFast < emaLocalFast[1]
+trendLongPass = trend15Long and (not use1HFilter or trend60Long) and (not useLocalTrend or trendLocalLong)
+trendShortPass = trend15Short and (not use1HFilter or trend60Short) and (not useLocalTrend or trendLocalShort)
+
+// ═══════════════════════════════════════════════════════════════
+// INSTITUTIONAL MOMENTUM
+// ═══════════════════════════════════════════════════════════════
+body0 = math.abs(close - open)
+body1 = math.abs(close[1] - open[1])
+body2 = math.abs(close[2] - open[2])
+
+bull0 = close > open and body0 > atr * minBodyAtr
+bull1 = close[1] > open[1] and body1 > atr[1] * minBodyAtr
+bull2 = close[2] > open[2] and body2 > atr[2] * minBodyAtr
+
+bear0 = close < open and body0 > atr * minBodyAtr
+bear1 = close[1] < open[1] and body1 > atr[1] * minBodyAtr
+bear2 = close[2] < open[2] and body2 > atr[2] * minBodyAtr
+
+accelBull2 = body0 >= body1 * accelFactor
+accelBull3 = body0 >= body1 * accelFactor and body1 >= body2 * accelFactor
+accelBear2 = body0 >= body1 * accelFactor
+accelBear3 = body0 >= body1 * accelFactor and body1 >= body2 * accelFactor
+
+momentumLongScore =
+     bull0 and bull1 and bull2 and accelBull3 ? 3 :
+     bull0 and bull1 and accelBull2 ? 2 :
+     bull0 ? 1 : 0
+
+momentumShortScore =
+     bear0 and bear1 and bear2 and accelBear3 ? 3 :
+     bear0 and bear1 and accelBear2 ? 2 :
+     bear0 ? 1 : 0
+
+momentumLongPass = useThreeBars ? momentumLongScore >= 3 : momentumLongScore >= 1
+momentumShortPass = useThreeBars ? momentumShortScore >= 3 : momentumShortScore >= 1
+
+// ═══════════════════════════════════════════════════════════════
+// VOLUME AND VOLATILITY
+// ═══════════════════════════════════════════════════════════════
+volumeScore =
+     zVol > zVolStrong ? 3 :
+     zVol > zVolMin ? 2 :
+     zVol > (zVolMin - 0.4) ? 1 : 0
+
+volumePass = not useVolumeFilter or zVol > zVolMin
+
+atrExpansion = atr > atrSma * atrExpansionMult
+rangeExpansion = barRange > rangeSma * rangeExpansionMult
+volatilityScore = (atrExpansion ? 1 : 0) + (rangeExpansion ? 1 : 0)
+volatilityPass = not useVolatilityFilter or (strictMode ? (atrExpansion and rangeExpansion) : (atrExpansion or rangeExpansion))
+
+// ═══════════════════════════════════════════════════════════════
+// BREAKOUT CONTINUATION
+// ═══════════════════════════════════════════════════════════════
+breakoutRatioLong = (close - high[1]) / math.max(atr, syminfo.mintick)
+breakoutRatioShort = (low[1] - close) / math.max(atr, syminfo.mintick)
+
+breakoutLongBase = close > high[1] and breakoutRatioLong > breakoutAtrMin
+breakoutShortBase = close < low[1] and breakoutRatioShort > breakoutAtrMin
+
+closeNearHigh = barRange > 0 and (high - close) <= barRange * closeNearPct
+closeNearLow = barRange > 0 and (close - low) <= barRange * closeNearPct
+
+breakoutLongScore =
+     breakoutLongBase and breakoutRatioLong > strongBreakoutAtr and closeNearHigh ? 2 :
+     breakoutLongBase ? 1 : 0
+
+breakoutShortScore =
+     breakoutShortBase and breakoutRatioShort > strongBreakoutAtr and closeNearLow ? 2 :
+     breakoutShortBase ? 1 : 0
+
+breakoutLongPass = not useBreakoutFilter or breakoutLongScore > 0
+breakoutShortPass = not useBreakoutFilter or breakoutShortScore > 0
+
+// ═══════════════════════════════════════════════════════════════
+// TREND SCORE
+// ═══════════════════════════════════════════════════════════════
+trendLongScore = (trend15Long ? 1 : 0) + (trend60Long ? 1 : 0) + (trendLocalLong ? 1 : 0)
+trendShortScore = (trend15Short ? 1 : 0) + (trend60Short ? 1 : 0) + (trendLocalShort ? 1 : 0)
+
+// ═══════════════════════════════════════════════════════════════
+// FINAL SCORES
+// ═══════════════════════════════════════════════════════════════
+longScore = momentumLongScore + volumeScore + trendLongScore + volatilityScore + breakoutLongScore
+shortScore = momentumShortScore + volumeScore + trendShortScore + volatilityScore + breakoutShortScore
+
+longFilterPass =
+     momentumLongPass and
+     volumePass and
+     volatilityPass and
+     (not useTrendFilter or trendLongPass) and
+     breakoutLongPass and
+     (not useExtensionFilter or notOverextended) and
+     (not useRoomFilter or roomLong)
+
+shortFilterPass =
+     momentumShortPass and
+     volumePass and
+     volatilityPass and
+     (not useTrendFilter or trendShortPass) and
+     breakoutShortPass and
+     (not useExtensionFilter or notOverextended) and
+     (not useRoomFilter or roomShort)
+
+longSignal = barstate.isconfirmed and longFilterPass and longScore >= scoreThreshold and not shortFilterPass
+shortSignal = barstate.isconfirmed and shortFilterPass and shortScore >= scoreThreshold and not longFilterPass
+
+// ═══════════════════════════════════════════════════════════════
+// VISUALS
+// ═══════════════════════════════════════════════════════════════
+plotshape(longSignal, title="LONG", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.large, text="LONG")
+plotshape(shortSignal, title="SHORT", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.large, text="SHORT")
+
+if showScoreLabel and longSignal
+    label.new(bar_index, low, "+" + str.tostring(longScore), style=label.style_label_up, color=color.new(color.lime, 0), textcolor=color.black, size=size.small)
+
+if showScoreLabel and shortSignal
+    label.new(bar_index, high, "-" + str.tostring(shortScore), style=label.style_label_down, color=color.new(color.red, 0), textcolor=color.white, size=size.small)
+
+// ═══════════════════════════════════════════════════════════════
+// ALERTS
+// ═══════════════════════════════════════════════════════════════
+alertcondition(longSignal, title="Long Continuation", message="NO REVERSE SCALPER v4 TAO LONG")
+alertcondition(shortSignal, title="Short Continuation", message="NO REVERSE SCALPER v4 TAO SHORT")

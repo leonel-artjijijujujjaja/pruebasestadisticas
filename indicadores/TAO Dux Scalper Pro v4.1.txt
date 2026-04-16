@@ -1,0 +1,428 @@
+// ╔══════════════════════════════════════════════════════════════════╗
+// ║   TAO Dux Scalper Pro v4.1 — 5M Edition                         ║
+// ║   WR≥70% | PF≥2.0 | Avg≥2% | RR 1:2 | DD<12%                  ║
+// ║   VWAP hard | Score 2+ | candle quality | swing=10              ║
+// ╚══════════════════════════════════════════════════════════════════╝
+//@version=6
+strategy("TAO Dux Scalper v4.1 [5M]",
+     overlay          = true,
+     initial_capital  = 200,
+     default_qty_type = strategy.fixed,
+     default_qty_value= 1,
+     commission_type  = strategy.commission.percent,
+     commission_value = 0.075,
+     slippage         = 2,
+     max_bars_back    = 500,
+     pyramiding       = 0)
+
+// ═══════════════════════════════════════════════════════════════════
+// § 1  INPUTS
+// ═══════════════════════════════════════════════════════════════════
+g_risk = "💰 Riesgo"
+risk_pct     = input.float(1.5, "Riesgo %",             group=g_risk, minval=0.5, maxval=3.0, step=0.25)
+atr_sl_mult  = input.float(1.5, "ATR × SL",             group=g_risk, minval=0.5, maxval=4.0, step=0.25)
+rr_tp1       = input.float(2.0, "RR TP1 (35% pos)",     group=g_risk, minval=1.0, maxval=3.0, step=0.25)
+rr_tp2       = input.float(4.0, "RR TP2 + Trail",       group=g_risk, minval=1.5, maxval=6.0, step=0.25)
+trail_mult   = input.float(2.0, "ATR × Trail",          group=g_risk, minval=0.5, maxval=3.0, step=0.25)
+
+g_dux = "🔥 Volumen"
+rvol_base_len  = input.int(20,   "Período RVOL base",    group=g_dux, minval=10)
+rvol_hour_bars = input.int(20,   "Ventana sesión",        group=g_dux, minval=5, maxval=60)
+rvol_hi_thresh = input.float(2.0,"RVOL alto (score+2)",  group=g_dux, minval=1.3, step=0.1)
+rvol_lo_thresh = input.float(1.2,"RVOL normal (score+1)",group=g_dux, minval=0.8, step=0.1)
+vol_exit_thr   = input.float(0.5,"RVOL colapso→cierre",  group=g_dux, minval=0.2, step=0.1)
+
+g_score = "🎯 Score"
+min_score_entry = input.int(3,  "Score mínimo (max 8)",  group=g_score, minval=1, maxval=8)
+max_bars_trade  = input.int(25, "Barras máx pérdida",    group=g_score, minval=10, maxval=80)
+
+g_filter = "🔒 HTF / KZ"
+use_htf  = input.bool(true,  "HTF 4H en score",          group=g_filter)
+use_kz   = input.bool(true,  "Kill Zone en score",        group=g_filter)
+htf_tf   = input.timeframe("240","TF HTF",               group=g_filter)
+
+g_ema = "📈 EMAs"
+ema_fast_len = input.int(9,  "EMA Rápida", group=g_ema, minval=3)
+ema_mid_len  = input.int(21, "EMA Media",  group=g_ema, minval=5)
+ema_slow_len = input.int(50, "EMA Lenta",  group=g_ema, minval=20)
+
+g_str = "🏗️ Estructura"
+swing_len  = input.int(10,   "Swing lookback (5m=10)",  group=g_str, minval=3)
+retest_tol = input.float(0.4,"Tolerancia retest × ATR", group=g_str, minval=0.1, step=0.1)
+retest_exp = input.int(10,   "Barras max retest",       group=g_str, minval=5)
+
+// ═══════════════════════════════════════════════════════════════════
+// § 2  INDICADORES
+// ═══════════════════════════════════════════════════════════════════
+ema_f    = ta.ema(close, ema_fast_len)
+ema_m    = ta.ema(close, ema_mid_len)
+ema_s    = ta.ema(close, ema_slow_len)
+vwap_val = ta.vwap(hlc3)
+atr_val  = ta.atr(14)
+
+vol_base   = ta.sma(volume, rvol_base_len)
+rvol_cur   = volume / math.max(vol_base, 1)
+rvol_hour  = ta.highest(rvol_cur, rvol_hour_bars)
+
+vol_mean   = ta.sma(volume, 20)
+vol_std    = ta.stdev(volume, 20)
+vol_zscore = (volume - vol_mean) / math.max(vol_std, 1)
+
+atr_sma    = ta.sma(atr_val, 50)
+atr_std    = ta.stdev(atr_val, 50)
+atr_zscore = (atr_val - atr_sma) / math.max(atr_std, 0.0001)
+atr_expand = atr_zscore > 0.5
+
+bb_basis   = ta.sma(close, 20)
+bb_dev     = ta.stdev(close, 20)
+bb_width   = (bb_basis + 2 * bb_dev - (bb_basis - 2 * bb_dev)) / math.max(bb_basis, 0.001)
+bbwp       = ta.percentrank(bb_width, 100)
+bb_squeeze = bbwp[4] < 20
+
+rvol_score = rvol_hour >= rvol_hi_thresh ? 2 : rvol_hour >= rvol_lo_thresh ? 1 : vol_zscore > 1.5 ? 1 : 0
+
+htf_ema_f = request.security(syminfo.tickerid, htf_tf, ta.ema(close, ema_fast_len), lookahead=barmerge.lookahead_off)
+htf_ema_s = request.security(syminfo.tickerid, htf_tf, ta.ema(close, ema_slow_len), lookahead=barmerge.lookahead_off)
+htf_close = request.security(syminfo.tickerid, htf_tf, close,                        lookahead=barmerge.lookahead_off)
+htf_bull  = htf_close > htf_ema_s and htf_ema_f > htf_ema_s
+htf_bear  = htf_close < htf_ema_s and htf_ema_f < htf_ema_s
+
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_off)
+pdl = request.security(syminfo.tickerid, "D", low[1],  lookahead=barmerge.lookahead_off)
+
+h_utc   = hour(time, "UTC")
+in_lon  = h_utc >= 7  and h_utc < 10
+in_ny   = h_utc >= 13 and h_utc < 16
+in_asia = h_utc >= 0  and h_utc < 3
+in_kz   = in_lon or in_ny or in_asia
+
+// ═══════════════════════════════════════════════════════════════════
+// § 3  ESTRUCTURA
+// ═══════════════════════════════════════════════════════════════════
+swing_hi = ta.pivothigh(high, swing_len, swing_len)
+swing_lo = ta.pivotlow(low,  swing_len, swing_len)
+var float last_hi = na
+var float prev_hi = na
+var float last_lo = na
+var float prev_lo = na
+if not na(swing_hi)
+    prev_hi := last_hi
+    last_hi := swing_hi
+if not na(swing_lo)
+    prev_lo := last_lo
+    last_lo := swing_lo
+
+hh = not na(last_hi) and not na(prev_hi) and last_hi > prev_hi
+hl = not na(last_lo) and not na(prev_lo) and last_lo > prev_lo
+lh = not na(last_hi) and not na(prev_hi) and last_hi < prev_hi
+ll = not na(last_lo) and not na(prev_lo) and last_lo < prev_lo
+
+struct_bull = hh or hl
+struct_bear = lh or ll
+liq_bull    = not na(last_lo) and low  < last_lo and close > last_lo
+liq_bear    = not na(last_hi) and high > last_hi and close < last_hi
+near_pdl    = not na(pdl) and math.abs(close - pdl) / pdl * 100 < 0.6
+near_pdh    = not na(pdh) and math.abs(close - pdh) / pdh * 100 < 0.6
+
+// ═══════════════════════════════════════════════════════════════════
+// § 4  TRIGGERS
+// ═══════════════════════════════════════════════════════════════════
+ema_bull = ema_f > ema_s
+ema_bear = ema_f < ema_s
+cross_up      = ta.crossover(ema_f,  ema_m)
+cross_dn      = ta.crossunder(ema_f, ema_m)
+cross_exit_dn = ta.crossunder(ema_f, ema_m)
+cross_exit_up = ta.crossover(ema_f,  ema_m)
+
+ema_trig_l = cross_up and ema_bull
+ema_trig_s = cross_dn and ema_bear
+
+body_pct    = math.abs(close - open) / math.max(atr_val, 0.001)
+lw_pct      = (math.min(close, open) - low)  / math.max(atr_val, 0.001)
+uw_pct      = (high - math.max(close, open)) / math.max(atr_val, 0.001)
+candle_ok_l = body_pct >= 0.4 and lw_pct < 1.2
+candle_ok_s = body_pct >= 0.4 and uw_pct < 1.2
+
+// Pullback EMA21 — tolerancia 0.4% (5m más volátil que 3m)
+pb_touch_l = ema_bull and low <= ema_m * 1.004 and low >= ema_m * 0.996 and close > open and close > ema_f and candle_ok_l
+pb_touch_s = ema_bear and high >= ema_m * 0.996 and high <= ema_m * 1.004 and close < open and close < ema_f and candle_ok_s
+pb_long_t  = pb_touch_l or (ema_bull and low[1] <= ema_m[1] * 1.004 and close > ema_f and close > open and candle_ok_l)
+pb_short_t = pb_touch_s or (ema_bear and high[1] >= ema_m[1] * 0.996 and close < ema_f and close < open and candle_ok_s)
+
+// Pullback EMA50 — gate RVOL alto | rango 1.0% (5m más amplio)
+pb50_l = ema_bull and low <= ema_s * 1.010 and low >= ema_s * 0.990 and close > open and close > ema_m and atr_expand and rvol_cur >= rvol_hi_thresh and candle_ok_l
+pb50_s = ema_bear and high >= ema_s * 0.990 and high <= ema_s * 1.010 and close < open and close < ema_m and atr_expand and rvol_cur >= rvol_hi_thresh and candle_ok_s
+
+// VWAP Reclaim — gate RVOL alto
+vwap_rec_l = ta.crossover(close, vwap_val) and rvol_cur >= rvol_hi_thresh and close > open and atr_expand and candle_ok_l
+vwap_rec_s = ta.crossunder(close, vwap_val) and rvol_cur >= rvol_hi_thresh and close < open and atr_expand and candle_ok_s
+
+// Breakout de swing
+bo_l = not na(last_hi) and close > last_hi and close[1] <= last_hi and rvol_cur >= rvol_lo_thresh
+bo_s = not na(last_lo) and close < last_lo and close[1] >= last_lo and rvol_cur >= rvol_lo_thresh
+
+// Retest post-breakout
+var bool  rt_l_active = false
+var float rt_l_lvl    = na
+var int   rt_l_bars   = 0
+var bool  rt_s_active = false
+var float rt_s_lvl    = na
+var int   rt_s_bars   = 0
+
+if bo_l
+    rt_l_active := true
+    rt_l_lvl    := last_hi
+    rt_l_bars   := 0
+if rt_l_active
+    rt_l_bars += 1
+    if rt_l_bars > retest_exp
+        rt_l_active := false
+
+if bo_s
+    rt_s_active := true
+    rt_s_lvl    := last_lo
+    rt_s_bars   := 0
+if rt_s_active
+    rt_s_bars += 1
+    if rt_s_bars > retest_exp
+        rt_s_active := false
+
+tol  = atr_val * retest_tol
+rt_l = rt_l_active and not na(rt_l_lvl) and low  <= rt_l_lvl + tol and low  >= rt_l_lvl - tol and close > open
+rt_s = rt_s_active and not na(rt_s_lvl) and high >= rt_s_lvl - tol and high <= rt_s_lvl + tol and close < open
+
+// Patrones Dux (climax/reversión — sin gate candle_ok)
+vol_spike = ta.highest(volume, 6) > vol_base * 1.8
+panic_pct = not na(close[6]) ? (close[6] - close) / close[6] * 100 : 0.0
+rise_pct  = not na(close[6]) ? (close - close[6]) / close[6] * 100 : 0.0
+
+dux_panic = panic_pct >= 1.5 and vol_spike and (body_pct < 0.5 or lw_pct > 0.5) and close > open
+dux_ext   = rise_pct  >= 1.5 and vol_spike and (close - vwap_val) / vwap_val * 100 >= 0.8 and close < open
+vol_clx   = volume > vol_base * 3.0
+bear_clx  = vol_clx and close < open and lw_pct > 0.6
+bull_clx  = vol_clx and close > open and uw_pct > 0.6
+
+// BBWP/VolZ — solo en score, nunca triggers independientes
+bbwp_bo_l = bb_squeeze and bbwp > 25 and atr_expand and close > vwap_val and close > bb_basis and close > open and vol_zscore > 0.5
+bbwp_bo_s = bb_squeeze and bbwp > 25 and atr_expand and close < vwap_val and close < bb_basis and close < open and vol_zscore > 0.5
+volz_l    = vol_zscore > 1.5 and close > open and atr_expand and ema_bull and close > vwap_val
+volz_s    = vol_zscore > 1.5 and close < open and atr_expand and ema_bear and close < vwap_val
+
+trigger_l = ema_trig_l or pb_long_t or pb50_l or rt_l or bo_l or vwap_rec_l or dux_panic or bear_clx
+trigger_s = ema_trig_s or pb_short_t or pb50_s or rt_s or bo_s or vwap_rec_s or dux_ext or bull_clx
+
+trig_l_tag = bo_l ? "BRK" : rt_l ? "RET" : ema_trig_l ? "EMA" : pb50_l ? "PB50" : pb_long_t ? "PB" : vwap_rec_l ? "VWR" : dux_panic ? "PAN" : "CLX"
+trig_s_tag = bo_s ? "BRK" : rt_s ? "RET" : ema_trig_s ? "EMA" : pb50_s ? "PB50" : pb_short_t ? "PB" : vwap_rec_s ? "VWR" : dux_ext ? "EXT" : "CLX"
+
+// ═══════════════════════════════════════════════════════════════════
+// § 5  SCORING DINÁMICO (max 8 pts)
+// ═══════════════════════════════════════════════════════════════════
+vwap_ok_l = close > vwap_val
+vwap_ok_s = close < vwap_val
+
+score_l = rvol_score + (use_htf ? (htf_bull ? 1 : 0) : 0) + (struct_bull ? 1 : 0) + (use_kz ? (in_kz ? 1 : 0) : 0) + ((liq_bull or near_pdl) ? 1 : 0) + (bbwp_bo_l ? 1 : 0) + (volz_l ? 1 : 0)
+score_s = rvol_score + (use_htf ? (htf_bear ? 1 : 0) : 0) + (struct_bear ? 1 : 0) + (use_kz ? (in_kz ? 1 : 0) : 0) + ((liq_bear or near_pdh) ? 1 : 0) + (bbwp_bo_s ? 1 : 0) + (volz_s ? 1 : 0)
+
+long_signal  = vwap_ok_l and htf_bull and in_kz and score_l >= min_score_entry and trigger_l and strategy.position_size == 0
+short_signal = vwap_ok_s and htf_bear and in_kz and score_s >= min_score_entry and trigger_s and strategy.position_size == 0
+
+// ═══════════════════════════════════════════════════════════════════
+// § 6  SIGNAL TRACKING
+// ═══════════════════════════════════════════════════════════════════
+var int   cand_total     = 0
+var int   exec_total     = 0
+var float exec_score_sum = 0.0
+
+cand_bar = (trigger_l and vwap_ok_l and strategy.position_size == 0) or (trigger_s and vwap_ok_s and strategy.position_size == 0)
+if cand_bar
+    cand_total += 1
+if long_signal
+    exec_total     += 1
+    exec_score_sum += score_l
+if short_signal
+    exec_total     += 1
+    exec_score_sum += score_s
+
+pct_discarded  = cand_total > 0 ? float(cand_total - exec_total) / float(cand_total) * 100.0 : 0.0
+avg_exec_score = exec_total > 0 ? exec_score_sum / float(exec_total) : 0.0
+
+// ═══════════════════════════════════════════════════════════════════
+// § 7  GESTIÓN DE RIESGO
+// ═══════════════════════════════════════════════════════════════════
+long_sl_raw  = close - atr_val * atr_sl_mult
+short_sl_raw = close + atr_val * atr_sl_mult
+long_sl      = not na(last_lo) ? math.max(long_sl_raw,  last_lo - atr_val * 0.2) : long_sl_raw
+short_sl     = not na(last_hi) ? math.min(short_sl_raw, last_hi + atr_val * 0.2) : short_sl_raw
+
+sl_dist_l   = math.max(close - long_sl,  atr_val * 0.25)
+sl_dist_s   = math.max(short_sl - close, atr_val * 0.25)
+long_tp1    = close + sl_dist_l * rr_tp1
+long_tp2    = close + sl_dist_l * rr_tp2
+short_tp1   = close - sl_dist_s * rr_tp1
+short_tp2   = close - sl_dist_s * rr_tp2
+trail_ticks = math.round(atr_val * trail_mult / syminfo.mintick)
+
+risk_usd = strategy.equity * risk_pct / 100
+qty_l    = math.max(risk_usd / sl_dist_l, 0.01)
+qty_s    = math.max(risk_usd / sl_dist_s, 0.01)
+
+// ═══════════════════════════════════════════════════════════════════
+// § 8  EXITS
+// ═══════════════════════════════════════════════════════════════════
+rvol_avg_exit = ta.sma(rvol_cur, rvol_hour_bars)
+vol_col_l     = rvol_avg_exit < vol_exit_thr and strategy.position_size > 0
+vol_col_s     = rvol_avg_exit < vol_exit_thr and strategy.position_size < 0
+flip_l        = strategy.position_size > 0 and ema_bear and cross_exit_dn
+flip_s        = strategy.position_size < 0 and ema_bull and cross_exit_up
+
+var int bars_in_pos = 0
+if strategy.position_size != 0
+    bars_in_pos += 1
+else
+    bars_in_pos := 0
+time_exit = bars_in_pos > max_bars_trade and strategy.openprofit < -(risk_usd * 0.4)
+
+if vol_col_l or vol_col_s
+    strategy.close_all(comment="VOL↓")
+if flip_l
+    strategy.close_all(comment="FLIP↓")
+if flip_s
+    strategy.close_all(comment="FLIP↑")
+if time_exit
+    strategy.close_all(comment="TIMEOUT")
+
+// ═══════════════════════════════════════════════════════════════════
+// § 9  EJECUCIÓN
+// ═══════════════════════════════════════════════════════════════════
+if long_signal
+    strategy.entry("Long", strategy.long, qty=qty_l, comment="L-" + trig_l_tag + " S" + str.tostring(score_l))
+    strategy.exit("L-TP1", "Long", qty_percent=35, limit=long_tp1)
+    strategy.exit("L-TP2", "Long", stop=long_sl, limit=long_tp2, trail_points=trail_ticks, trail_offset=trail_ticks)
+
+if short_signal
+    strategy.entry("Short", strategy.short, qty=qty_s, comment="S-" + trig_s_tag + " S" + str.tostring(score_s))
+    strategy.exit("S-TP1", "Short", qty_percent=35, limit=short_tp1)
+    strategy.exit("S-TP2", "Short", stop=short_sl, limit=short_tp2, trail_points=trail_ticks, trail_offset=trail_ticks)
+
+// ═══════════════════════════════════════════════════════════════════
+// § 10  VISUALIZACIÓN
+// ═══════════════════════════════════════════════════════════════════
+p_f = plot(ema_f, "EMA Rápida", color=color.new(color.yellow, 0),  linewidth=1)
+p_m = plot(ema_m, "EMA Media",  color=color.new(color.orange, 10), linewidth=1)
+p_s = plot(ema_s, "EMA Lenta",  color=color.new(color.white,  30), linewidth=2)
+fill(p_f, p_m, color=ema_bull ? color.new(color.lime, 88) : ema_bear ? color.new(color.red, 88) : na)
+plot(vwap_val, "VWAP",    color=color.new(color.purple, 0),  linewidth=2)
+plot(last_hi,  "Swing Hi",color=color.new(color.red,   50),  linewidth=1, style=plot.style_stepline)
+plot(last_lo,  "Swing Lo",color=color.new(color.lime,  50),  linewidth=1, style=plot.style_stepline)
+plot(pdh, "PDH", color=color.new(color.orange, 55), linewidth=1, style=plot.style_stepline)
+plot(pdl, "PDL", color=color.new(color.aqua,   55), linewidth=1, style=plot.style_stepline)
+
+bgcolor(in_lon  ? color.new(color.blue,   92) : na, title="KZ London")
+bgcolor(in_ny   ? color.new(color.purple, 92) : na, title="KZ NY")
+bgcolor(in_asia ? color.new(color.teal,   92) : na, title="KZ Asia")
+
+barcolor(rvol_cur >= rvol_hi_thresh ? color.new(color.yellow, 15) : rvol_cur >= rvol_lo_thresh ? color.new(color.orange, 35) : na, title="RVOL")
+
+plotshape(bo_l,       "Breakout ↑",   shape.triangleup,   location.belowbar, color.new(color.lime,    10), size=size.small)
+plotshape(bo_s,       "Breakout ↓",   shape.triangledown, location.abovebar, color.new(color.red,     10), size=size.small)
+plotshape(rt_l,       "Retest ↑",     shape.circle,       location.belowbar, color.new(color.aqua,    20), size=size.tiny)
+plotshape(rt_s,       "Retest ↓",     shape.circle,       location.abovebar, color.new(color.fuchsia, 20), size=size.tiny)
+plotshape(liq_bull,   "Sweep ↑",      shape.diamond,      location.belowbar, color.new(color.teal,    15), size=size.tiny)
+plotshape(liq_bear,   "Sweep ↓",      shape.diamond,      location.abovebar, color.new(color.orange,  15), size=size.tiny)
+plotshape(vol_clx,    "Vol Climax",   shape.xcross,       location.belowbar, color.new(color.yellow,  10), size=size.tiny)
+plotshape(dux_panic,  "Dux Panic ↑",  shape.arrowup,      location.belowbar, color.new(color.lime,     5), size=size.small)
+plotshape(dux_ext,    "Dux Ext ↓",    shape.arrowdown,    location.abovebar, color.new(color.red,      5), size=size.small)
+plotshape(pb_long_t,  "Pullback ↑",   shape.labelup,      location.belowbar, color.new(color.green,   20), size=size.tiny)
+plotshape(pb_short_t, "Pullback ↓",   shape.labeldown,    location.abovebar, color.new(color.maroon,  20), size=size.tiny)
+plotshape(pb50_l,     "PB EMA50 ↑",   shape.labelup,      location.belowbar, color.new(color.teal,    10), size=size.tiny)
+plotshape(pb50_s,     "PB EMA50 ↓",   shape.labeldown,    location.abovebar, color.new(color.orange,  10), size=size.tiny)
+plotshape(vwap_rec_l, "VWAP Rec ↑",   shape.circle,       location.belowbar, color.new(color.purple,  15), size=size.tiny)
+plotshape(vwap_rec_s, "VWAP Rec ↓",   shape.circle,       location.abovebar, color.new(color.purple,  15), size=size.tiny)
+
+if long_signal
+    label.new(bar_index, low - atr_val, text="▲ LONG [" + trig_l_tag + "]\nScore: " + str.tostring(score_l) + "/8\nRVOL: " + str.tostring(rvol_hour, "#.1") + "x\nSL: " + str.tostring(long_sl, "#.##"), color=color.new(color.lime, 5), textcolor=color.black, style=label.style_label_up, size=size.normal)
+if short_signal
+    label.new(bar_index, high + atr_val, text="▼ SHORT [" + trig_s_tag + "]\nScore: " + str.tostring(score_s) + "/8\nRVOL: " + str.tostring(rvol_hour, "#.1") + "x\nSL: " + str.tostring(short_sl, "#.##"), color=color.new(color.red, 5), textcolor=color.white, style=label.style_label_down, size=size.normal)
+
+// ═══════════════════════════════════════════════════════════════════
+// § 11  DASHBOARD
+// ═══════════════════════════════════════════════════════════════════
+var table dash = table.new(position.top_right, 2, 24, bgcolor=color.new(color.black, 40), border_color=color.new(color.gray, 50), border_width=1)
+
+if barstate.islast
+    cg   = color.new(color.lime, 0)
+    cr   = color.new(color.red,  0)
+    cy   = color.yellow
+    cw   = color.white
+    cg2  = color.new(color.gray, 0)
+    ss   = size.small
+
+    wintrades  = strategy.wintrades
+    closed     = strategy.closedtrades
+    wr_pct     = closed > 0 ? float(wintrades) / float(closed) * 100.0 : 0.0
+    pf_val     = strategy.grossloss != 0.0 ? strategy.grossprofit / math.abs(strategy.grossloss) : 999.0
+    avg_trade  = closed > 0 ? strategy.netprofit / strategy.initial_capital / float(closed) * 100.0 : 0.0
+    net_pct    = strategy.netprofit / strategy.initial_capital * 100.0
+    dd_pct     = strategy.max_drawdown / strategy.initial_capital * 100.0
+    tf_secs    = timeframe.in_seconds(timeframe.period)
+    bars_day   = 86400.0 / float(tf_secs)
+    tot_days   = math.max(float(bar_index) / bars_day, 1.0)
+    tpd        = float(closed) / tot_days
+
+    rvol_c = rvol_hour >= rvol_hi_thresh ? cg : rvol_hour >= rvol_lo_thresh ? color.new(color.orange, 0) : cr
+    wr_c   = wr_pct  >= 70  ? cg : wr_pct  >= 60  ? cy : cr
+    pf_c   = pf_val  >= 2.0 ? cg : pf_val  >= 1.5 ? cy : cr
+    avg_c  = avg_trade >= 2.0 ? cg : avg_trade >= 1.0 ? cy : cr
+    dd_c   = dd_pct  <= 12  ? cg : dd_pct  <= 18  ? cy : cr
+    tpd_c  = tpd >= 1.0 ? cg : cy
+
+    table.cell(dash,0, 0,"DUX v4.1 [5M]",    bgcolor=color.new(color.navy,10), text_color=cy,  text_size=ss)
+    table.cell(dash,1, 0,syminfo.ticker,       bgcolor=color.new(color.navy,10), text_color=cw,  text_size=ss)
+    table.cell(dash,0, 1,"── MÉTRICAS ──",    text_color=cg2, text_size=ss)
+    table.cell(dash,1, 1,"",                  text_color=cg2, text_size=ss)
+    table.cell(dash,0, 2,"WR%",              text_color=cw, text_size=ss)
+    table.cell(dash,1, 2,str.tostring(wr_pct,"#.1") + "% (" + str.tostring(wintrades) + "/" + str.tostring(closed) + ")", text_color=wr_c, text_size=ss)
+    table.cell(dash,0, 3,"Profit Factor",    text_color=cw, text_size=ss)
+    table.cell(dash,1, 3,str.tostring(pf_val,"#.##"), text_color=pf_c, text_size=ss)
+    table.cell(dash,0, 4,"Avg %/Trade",      text_color=cw, text_size=ss)
+    table.cell(dash,1, 4,str.tostring(avg_trade,"#.##") + "%", text_color=avg_c, text_size=ss)
+    table.cell(dash,0, 5,"Net Profit %",     text_color=cw, text_size=ss)
+    table.cell(dash,1, 5,str.tostring(net_pct,"#.##") + "%", text_color=net_pct >= 0 ? cg : cr, text_size=ss)
+    table.cell(dash,0, 6,"Max Drawdown",     text_color=cw, text_size=ss)
+    table.cell(dash,1, 6,str.tostring(dd_pct,"#.##") + "%", text_color=dd_c, text_size=ss)
+    table.cell(dash,0, 7,"Trades/Día",       text_color=cw, text_size=ss)
+    table.cell(dash,1, 7,str.tostring(tpd,"#.##"), text_color=tpd_c, text_size=ss)
+    table.cell(dash,0, 8,"% Descartadas",    text_color=cw, text_size=ss)
+    table.cell(dash,1, 8,str.tostring(pct_discarded,"#.1") + "% (" + str.tostring(cand_total) + "→" + str.tostring(exec_total) + ")", text_color=cy, text_size=ss)
+    table.cell(dash,0, 9,"Avg Score Exec",   text_color=cw, text_size=ss)
+    table.cell(dash,1, 9,str.tostring(avg_exec_score,"#.##") + "/8", text_color=avg_exec_score >= 3 ? cg : cy, text_size=ss)
+    table.cell(dash,0,10,"── FILTROS ──",    text_color=cg2, text_size=ss)
+    table.cell(dash,1,10,"",                  text_color=cg2, text_size=ss)
+    table.cell(dash,0,11,"RVOL (sesión)",    text_color=cw, text_size=ss)
+    table.cell(dash,1,11,str.tostring(rvol_hour,"#.##") + "x (" + str.tostring(rvol_score) + "pts)", text_color=rvol_c, text_size=ss)
+    table.cell(dash,0,12,"VWAP Bias",        text_color=cw, text_size=ss)
+    table.cell(dash,1,12,close > vwap_val ? "SOBRE ✓" : "BAJO ✗", text_color=close > vwap_val ? cg : cr, text_size=ss)
+    table.cell(dash,0,13,"HTF " + htf_tf,   text_color=cw, text_size=ss)
+    table.cell(dash,1,13,htf_bull ? "BULL +1" : htf_bear ? "BEAR +1" : "NEUTRO", text_color=htf_bull ? cg : htf_bear ? cr : cg2, text_size=ss)
+    kz_s = in_lon ? "LONDON" : in_ny ? "NY" : in_asia ? "ASIA" : "FUERA"
+    table.cell(dash,0,14,"Kill Zone",        text_color=cw, text_size=ss)
+    table.cell(dash,1,14,kz_s + (in_kz ? " +1" : " 0"), text_color=in_kz ? cy : cg2, text_size=ss)
+    table.cell(dash,0,15,"Estructura",       text_color=cw, text_size=ss)
+    table.cell(dash,1,15,struct_bull ? "HH/HL +1" : struct_bear ? "LH/LL +1" : "— 0", text_color=struct_bull ? cg : struct_bear ? cr : cg2, text_size=ss)
+    table.cell(dash,0,16,"ATR Z|BBWP|VolZ", text_color=cw, text_size=ss)
+    table.cell(dash,1,16,"Z" + str.tostring(atr_zscore,"#.1") + "|B" + str.tostring(math.round(bbwp)) + "%|V" + str.tostring(vol_zscore,"#.1"), text_color=atr_expand ? cg : cy, text_size=ss)
+    table.cell(dash,0,17,"Score LONG",       text_color=cw, text_size=ss)
+    table.cell(dash,1,17,str.tostring(score_l) + "/8" + (score_l >= min_score_entry ? " ✓" : " ✗"), text_color=score_l >= min_score_entry ? cg : cr, text_size=ss)
+    table.cell(dash,0,18,"Score SHORT",      text_color=cw, text_size=ss)
+    table.cell(dash,1,18,str.tostring(score_s) + "/8" + (score_s >= min_score_entry ? " ✓" : " ✗"), text_color=score_s >= min_score_entry ? cg : cr, text_size=ss)
+    table.cell(dash,0,19,"Barras pos",       text_color=cw, text_size=ss)
+    table.cell(dash,1,19,str.tostring(bars_in_pos) + "/" + str.tostring(max_bars_trade), text_color=bars_in_pos > max_bars_trade * 0.75 ? cr : cy, text_size=ss)
+    table.cell(dash,0,20,"Equity",           text_color=cw, text_size=ss)
+    table.cell(dash,1,20,"$" + str.tostring(strategy.equity,"#.##"), text_color=strategy.equity >= strategy.initial_capital ? cg : cr, text_size=ss)
+    table.cell(dash,0,21,"P&L abierto",      text_color=cw, text_size=ss)
+    table.cell(dash,1,21,"$" + str.tostring(strategy.openprofit,"#.##"), text_color=strategy.openprofit >= 0 ? cg : cr, text_size=ss)
+    table.cell(dash,0,22,"Trigger activo",   text_color=cw, text_size=ss)
+    table.cell(dash,1,22,trigger_l ? "LONG " + trig_l_tag : trigger_s ? "SHORT " + trig_s_tag : "—", text_color=trigger_l ? cg : trigger_s ? cr : cg2, text_size=ss)
+    sig = long_signal ? "▲ LONG [" + trig_l_tag + "] S" + str.tostring(score_l) : short_signal ? "▼ SHORT [" + trig_s_tag + "] S" + str.tostring(score_s) : "⏳ ESPERAR"
+    table.cell(dash,0,23,"◉ SEÑAL",          bgcolor=color.new(color.navy,20), text_color=cw, text_size=ss)
+    table.cell(dash,1,23,sig, bgcolor=long_signal ? color.new(color.lime,40) : short_signal ? color.new(color.red,40) : color.new(color.gray,60), text_color=cw, text_size=ss)

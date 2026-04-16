@@ -1,0 +1,91 @@
+//@version=5
+strategy("PRO CVD + ADX BREAKOUT PRO (2% REAL PROFIT)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// =====================
+// INDICADORES
+// =====================
+
+ema200 = ta.ema(close, 200)
+
+adxLen = 14
+[diplus, diminus, adx] = ta.dmi(adxLen, adxLen)
+
+volMA = ta.sma(volume, 20)
+
+atr = ta.atr(14)
+atrMA = ta.sma(atr, 20)
+
+// =====================
+// FILTROS
+// =====================
+
+trendLong = close > ema200
+trendShort = close < ema200
+
+trendStrong = adx > 25
+volumeStrong = volume > volMA
+volatility = atr > atrMA
+
+// =====================
+// BREAKOUT
+// =====================
+
+rangeLen = 50
+
+highestHigh = ta.highest(high, rangeLen)
+lowestLow = ta.lowest(low, rangeLen)
+
+breakoutLong = close > highestHigh[1]
+breakoutShort = close < lowestLow[1]
+
+// =====================
+// CONDICIONES
+// =====================
+
+longCondition = trendLong and trendStrong and volumeStrong and volatility and breakoutLong
+shortCondition = trendShort and trendStrong and volumeStrong and volatility and breakoutShort
+
+// =====================
+// ENTRADAS
+// =====================
+
+if longCondition
+    strategy.entry("LONG", strategy.long)
+
+if shortCondition
+    strategy.entry("SHORT", strategy.short)
+
+// =====================
+// RIESGO
+// =====================
+
+longStop = strategy.position_avg_price * 0.995
+shortStop = strategy.position_avg_price * 1.005
+
+profitTriggerLong = strategy.position_avg_price * 1.01
+profitTriggerShort = strategy.position_avg_price * 0.99
+
+longTrail = close * 0.025
+shortTrail = close * 0.025
+
+// =====================
+// SALIDAS (FIX TOTAL)
+// =====================
+
+// LONG
+if strategy.position_size > 0
+    strategy.exit("EXIT LONG", from_entry="LONG", stop=longStop,
+     trail_points = close > profitTriggerLong ? longTrail : na,
+     trail_offset = close > profitTriggerLong ? longTrail : na)
+
+// SHORT
+if strategy.position_size < 0
+    strategy.exit("EXIT SHORT", from_entry="SHORT", stop=shortStop,
+     trail_points = close < profitTriggerShort ? shortTrail : na,
+     trail_offset = close < profitTriggerShort ? shortTrail : na)
+
+// =====================
+// VISUAL
+// =====================
+
+plot(ema200, color=color.orange)

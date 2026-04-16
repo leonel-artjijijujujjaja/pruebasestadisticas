@@ -1,0 +1,269 @@
+//@version=5
+strategy("HIGH WINRATE SCALPER v3 [DUX]", overlay=true,
+         initial_capital=10000,
+         commission_type=strategy.commission.percent,
+         commission_value=0.05,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=100)
+
+// =====================
+// MATEMATICA
+// SL = 1.5x ATR | TP1 = 3x ATR (35%) | TP2 = 5x ATR (65%)
+// WR 65%: avg aprox 2.3% por trade
+// =====================
+
+// =====================
+// INPUTS
+// =====================
+rvolHigh    = input.float(2.0, "RVOL alto (x media)",    minval=1.2, step=0.1)
+rvolLow     = input.float(1.2, "RVOL normal (x media)",  minval=0.8, step=0.1)
+atrSlMult   = input.float(1.5, "ATR x SL",               minval=0.5, maxval=3.0, step=0.25)
+rrTp1       = input.float(2.0, "RR TP1 (35% pos)",       minval=1.0, maxval=3.0, step=0.25)
+rrTp2       = input.float(4.5, "RR TP2 + Trail",         minval=2.0, maxval=7.0, step=0.25)
+scoreMin    = input.int(3,     "Score minimo (max 7)",    minval=1,   maxval=7)
+usaKZ       = input.bool(true, "Solo Kill Zones")
+usaHTF4H    = input.bool(true, "Filtro HTF 4H")
+swingLen    = input.int(10,    "Swing lookback",          minval=5,   maxval=20)
+retestTol   = input.float(0.4, "Tolerancia retest x ATR",minval=0.1, step=0.1)
+
+// =====================
+// KILL ZONES (UTC)
+// =====================
+hUTC     = hour(time, "UTC")
+inLondon = hUTC >= 7  and hUTC < 10
+inNY     = hUTC >= 13 and hUTC < 16
+inAsia   = hUTC >= 0  and hUTC < 3
+inKZ     = inLondon or inNY or inAsia
+kzPass   = (not usaKZ) or inKZ
+
+// =====================
+// ATR
+// =====================
+atr14    = ta.atr(14)
+atrSma   = ta.sma(atr14, 50)
+
+// =====================
+// EMAs 3m
+// =====================
+ema9  = ta.ema(close, 9)
+ema21 = ta.ema(close, 21)
+ema50 = ta.ema(close, 50)
+
+emaBull = ema9 > ema50
+emaBear = ema9 < ema50
+
+// =====================
+// HTF 4H
+// =====================
+ema9_4h  = request.security(syminfo.tickerid, "240", ta.ema(close, 9),  barmerge.gaps_off, barmerge.lookahead_off)
+ema50_4h = request.security(syminfo.tickerid, "240", ta.ema(close, 50), barmerge.gaps_off, barmerge.lookahead_off)
+htfBull  = ema9_4h > ema50_4h
+htfBear  = ema9_4h < ema50_4h
+htfPassL = (not usaHTF4H) or htfBull
+htfPassS = (not usaHTF4H) or htfBear
+
+// =====================
+// VOLUMEN RELATIVO (RVOL)
+// =====================
+volBase   = ta.sma(volume, 20)
+rvolCur   = volume / math.max(volBase, 1)
+rvolHour  = ta.highest(rvolCur, 20)
+volMean   = ta.sma(volume, 20)
+volStd    = ta.stdev(volume, 20)
+volZ      = (volume - volMean) / math.max(volStd, 1)
+
+rvolScore = (rvolHour >= rvolHigh) ? 2 : (rvolHour >= rvolLow) ? 1 : (volZ > 1.5) ? 1 : 0
+
+// =====================
+// CALIDAD DE VELA
+// =====================
+bodyPct = math.abs(close - open) / math.max(atr14, 0.001)
+lwPct   = (math.min(close, open) - low)  / math.max(atr14, 0.001)
+uwPct   = (high - math.max(close, open)) / math.max(atr14, 0.001)
+candleOkL = bodyPct >= 0.4 and lwPct < 1.2
+candleOkS = bodyPct >= 0.4 and uwPct < 1.2
+
+// =====================
+// VWAP
+// =====================
+vwapVal = ta.vwap(hlc3)
+
+// =====================
+// SWING HIGHS / LOWS
+// =====================
+swingHi = ta.pivothigh(high, swingLen, swingLen)
+swingLo = ta.pivotlow(low,  swingLen, swingLen)
+
+var float lastHi = na
+var float prevHi = na
+var float lastLo = na
+var float prevLo = na
+
+if not na(swingHi)
+    prevHi := lastHi
+    lastHi := swingHi
+if not na(swingLo)
+    prevLo := lastLo
+    lastLo := swingLo
+
+// Estructura de mercado
+hh = not na(lastHi) and not na(prevHi) and (lastHi > prevHi)
+hl = not na(lastLo) and not na(prevLo) and (lastLo > prevLo)
+lh = not na(lastHi) and not na(prevHi) and (lastHi < prevHi)
+ll = not na(lastLo) and not na(prevLo) and (lastLo < prevLo)
+structBull = hh or hl
+structBear = lh or ll
+
+// =====================
+// TRIGGER 1: PULLBACK A EMA21
+// Precio toca EMA21 en tendencia y rebota
+// =====================
+pbTouchL = emaBull and low <= ema21 * 1.004 and low >= ema21 * 0.996 and close > open and close > ema9 and candleOkL
+pbTouchS = emaBear and high >= ema21 * 0.996 and high <= ema21 * 1.004 and close < open and close < ema9 and candleOkS
+
+pbL = pbTouchL or (emaBull and low[1] <= ema21[1] * 1.004 and close > ema9 and close > open and candleOkL)
+pbS = pbTouchS or (emaBear and high[1] >= ema21[1] * 0.996 and close < ema9 and close < open and candleOkS)
+
+// =====================
+// TRIGGER 2: VWAP RECLAIM
+// Precio cruza VWAP con volumen institucional
+// =====================
+vwapRecL = ta.crossover(close, vwapVal) and rvolCur >= rvolHigh and close > open and candleOkL
+vwapRecS = ta.crossunder(close, vwapVal) and rvolCur >= rvolHigh and close < open and candleOkS
+
+// =====================
+// TRIGGER 3: BREAKOUT DE SWING (solo con RVOL)
+// =====================
+boL = not na(lastHi) and close > lastHi and close[1] <= lastHi and rvolCur >= rvolLow
+boS = not na(lastLo) and close < lastLo and close[1] >= lastLo and rvolCur >= rvolLow
+
+// =====================
+// TRIGGER 4: RETEST POST-BREAKOUT
+// =====================
+var bool  rtLActive = false
+var float rtLLvl    = na
+var int   rtLBars   = 0
+var bool  rtSActive = false
+var float rtSLvl    = na
+var int   rtSBars   = 0
+
+if boL
+    rtLActive := true
+    rtLLvl    := lastHi
+    rtLBars   := 0
+if rtLActive
+    rtLBars += 1
+    if rtLBars > 10
+        rtLActive := false
+
+if boS
+    rtSActive := true
+    rtSLvl    := lastLo
+    rtSBars   := 0
+if rtSActive
+    rtSBars += 1
+    if rtSBars > 10
+        rtSActive := false
+
+tol = atr14 * retestTol
+rtL = (rtLActive and not na(rtLLvl)
+       and low  <= rtLLvl + tol and low  >= rtLLvl - tol and close > open)
+rtS = (rtSActive and not na(rtSLvl)
+       and high >= rtSLvl - tol and high <= rtSLvl + tol and close < open)
+
+// =====================
+// TRIGGER 5: LIQUIDITY SWEEP (cazada de stops + reversal)
+// Precio barre un swing bajo/alto y cierra en direccion contraria
+// =====================
+liqBull = not na(lastLo) and low < lastLo and close > lastLo and close > open and rvolCur >= rvolLow
+liqBear = not na(lastHi) and high > lastHi and close < lastHi and close < open and rvolCur >= rvolLow
+
+// =====================
+// TRIGGER FINAL
+// =====================
+trigL = pbL or vwapRecL or boL or rtL or liqBull
+trigS = pbS or vwapRecS or boS or rtS or liqBear
+
+// =====================
+// SCORING (max 7)
+// =====================
+scoreL = rvolScore + (htfBull ? 1 : 0) + (structBull ? 1 : 0) + (inKZ ? 1 : 0) + (liqBull ? 1 : 0)
+scoreS = rvolScore + (htfBear ? 1 : 0) + (structBear ? 1 : 0) + (inKZ ? 1 : 0) + (liqBear ? 1 : 0)
+
+// =====================
+// CONDICIONES FINALES
+// Hard: VWAP + HTF + KZ + Score + Trigger
+// =====================
+noPos = strategy.position_size == 0
+
+longCond  = noPos and barstate.isconfirmed and kzPass and htfPassL and close > vwapVal and scoreL >= scoreMin and trigL
+shortCond = noPos and barstate.isconfirmed and kzPass and htfPassS and close < vwapVal and scoreS >= scoreMin and trigS
+
+// =====================
+// GESTION DE RIESGO DINAMICA (ATR)
+// =====================
+longSlRaw  = close - atr14 * atrSlMult
+shortSlRaw = close + atr14 * atrSlMult
+longSl     = not na(lastLo) ? math.max(longSlRaw,  lastLo - atr14 * 0.2) : longSlRaw
+shortSl    = not na(lastHi) ? math.min(shortSlRaw, lastHi + atr14 * 0.2) : shortSlRaw
+
+slDistL  = math.max(close - longSl,   atr14 * 0.25)
+slDistS  = math.max(shortSl - close,  atr14 * 0.25)
+longTp1  = close + slDistL * rrTp1
+longTp2  = close + slDistL * rrTp2
+shortTp1 = close - slDistS * rrTp1
+shortTp2 = close - slDistS * rrTp2
+trailTks = math.round(atr14 * 2.0 / syminfo.mintick)
+
+// =====================
+// ENTRADAS
+// =====================
+if longCond
+    strategy.entry("LONG", strategy.long)
+    strategy.exit("L-TP1", "LONG", qty_percent=35, limit=longTp1)
+    strategy.exit("L-TP2", "LONG", stop=longSl, limit=longTp2,
+                  trail_points=trailTks, trail_offset=trailTks)
+
+if shortCond
+    strategy.entry("SHORT", strategy.short)
+    strategy.exit("S-TP1", "SHORT", qty_percent=35, limit=shortTp1)
+    strategy.exit("S-TP2", "SHORT", stop=shortSl, limit=shortTp2,
+                  trail_points=trailTks, trail_offset=trailTks)
+
+// =====================
+// SALIDA POR TIEMPO (evitar trades zombi)
+// =====================
+var int barsInPos = 0
+if strategy.position_size != 0
+    barsInPos += 1
+else
+    barsInPos := 0
+
+if barsInPos > 30
+    strategy.close_all(comment="TIMEOUT")
+
+// =====================
+// BGCOLOR KILL ZONES
+// =====================
+bgcolor(inLondon ? color.new(color.blue,   92) : na, title="KZ London")
+bgcolor(inNY     ? color.new(color.purple, 92) : na, title="KZ NY")
+bgcolor(inAsia   ? color.new(color.teal,   92) : na, title="KZ Asia")
+
+// =====================
+// PLOTS
+// =====================
+plot(ema9,    color=color.yellow,                    linewidth=1, title="EMA9")
+plot(ema21,   color=color.new(color.orange, 10),     linewidth=1, title="EMA21")
+plot(ema50,   color=color.new(color.white,  30),     linewidth=2, title="EMA50")
+plot(vwapVal, color=color.new(color.purple, 0),      linewidth=2, title="VWAP")
+plot(lastHi,  color=color.new(color.red,   50),      linewidth=1, style=plot.style_stepline, title="Swing Hi")
+plot(lastLo,  color=color.new(color.lime,  50),      linewidth=1, style=plot.style_stepline, title="Swing Lo")
+
+plotshape(boL,     "Breakout L",   shape.triangleup,   location.belowbar, color.new(color.lime,   10), size=size.small)
+plotshape(boS,     "Breakout S",   shape.triangledown, location.abovebar, color.new(color.red,    10), size=size.small)
+plotshape(liqBull, "Sweep L",      shape.diamond,      location.belowbar, color.new(color.teal,   15), size=size.tiny)
+plotshape(liqBear, "Sweep S",      shape.diamond,      location.abovebar, color.new(color.orange, 15), size=size.tiny)
+plotshape(pbL,     "Pullback L",   shape.labelup,      location.belowbar, color.new(color.green,  20), size=size.tiny)
+plotshape(pbS,     "Pullback S",   shape.labeldown,    location.abovebar, color.new(color.maroon, 20), size=size.tiny)
+plotshape(vwapRecL,"VWAP Rec L",   shape.circle,       location.belowbar, color.new(color.purple, 15), size=size.tiny)
+plotshape(vwapRecS,"VWAP Rec S",   shape.circle,       location.abovebar, color.new(color.purple, 15), size=size.tiny)

@@ -1,0 +1,96 @@
+//@version=5
+strategy("PRO CVD + ADX ANTI-OVERTRADING", overlay=true, initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+// =========================
+// INDICADORES
+// =========================
+
+emaFast = ta.ema(close, 20)
+emaSlow = ta.ema(close, 50)
+ema200  = ta.ema(close, 200)
+
+[diplus, diminus, adx] = ta.dmi(14, 14)
+
+rsi = ta.rsi(close, 14)
+
+cvd = ta.cum(volume * (close - open))
+cvdMA = ta.ema(cvd, 20)
+
+atr = ta.atr(14)
+atrMA = ta.sma(atr, 20)
+
+// =========================
+// FILTROS FUERTES (ANTI OVERTRADING)
+// =========================
+
+// Tendencia real
+trendLong = emaFast > emaSlow and close > ema200
+trendShort = emaFast < emaSlow and close < ema200
+
+// Fuerza
+adxFilter = adx > 18
+
+// Momentum
+momentumLong = rsi > 52
+momentumShort = rsi < 48
+
+// CVD
+cvdLong = cvd > cvdMA
+cvdShort = cvd < cvdMA
+
+// Volatilidad (evita rango muerto)
+volatility = atr > atrMA
+
+// Pullback inteligente
+pullbackLong = close <= emaFast
+pullbackShort = close >= emaFast
+
+// =========================
+// CONTROL DE FRECUENCIA (CLAVE)
+// =========================
+
+var int lastTradeBar = na
+cooldown = 15
+
+canTrade = na(lastTradeBar) or (bar_index - lastTradeBar > cooldown)
+
+// =========================
+// CONDICIONES
+// =========================
+
+longCondition = trendLong and adxFilter and momentumLong and cvdLong and volatility and pullbackLong
+shortCondition = trendShort and adxFilter and momentumShort and cvdShort and volatility and pullbackShort
+
+// =========================
+// ENTRADAS
+// =========================
+
+if (longCondition and canTrade)
+    strategy.entry("LONG", strategy.long)
+    lastTradeBar := bar_index
+
+if (shortCondition and canTrade)
+    strategy.entry("SHORT", strategy.short)
+    lastTradeBar := bar_index
+
+// =========================
+// SALIDAS (OPTIMIZADAS)
+// =========================
+
+tpPerc = 1.2
+slPerc = 0.7
+trailPerc = 0.8   // más alto → menos ruido
+
+if (strategy.position_size > 0)
+    strategy.exit("EXIT LONG", from_entry="LONG", profit=close * tpPerc / 100, loss=close * slPerc / 100, trail_points=close * trailPerc / 100)
+
+if (strategy.position_size < 0)
+    strategy.exit("EXIT SHORT", from_entry="SHORT", profit=close * tpPerc / 100, loss=close * slPerc / 100, trail_points=close * trailPerc / 100)
+
+// =========================
+// VISUAL
+// =========================
+
+plot(emaFast, color=color.green)
+plot(emaSlow, color=color.red)
+plot(ema200, color=color.blue)

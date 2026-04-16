@@ -1,0 +1,75 @@
+//@version=5
+strategy("PRO CVD + ADX (Winrate Boost FIXED)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ===================== INDICADORES =====================
+
+// EMA
+ema = ta.ema(close, 200)
+
+// ADX (FIX)
+adxLen = 14
+[diplus, diminus, adx] = ta.dmi(adxLen, adxLen)
+
+// MACD
+[macdLine, signalLine, _] = ta.macd(close, 12, 26, 9)
+
+// ===================== CVD =====================
+
+priceRange = high - low
+priceRange := priceRange == 0 ? 0.0001 : priceRange
+
+buying  = volume * ((close - low) / priceRange)
+selling = volume * ((high - close) / priceRange)
+
+delta = buying - selling
+cvd = ta.ema(delta, 20)
+
+// ===================== FILTROS =====================
+
+// Tendencia
+trendLong  = close > ema and ta.rising(ema, 5)
+trendShort = close < ema and ta.falling(ema, 5)
+
+// ADX fuerte
+trendStrength = adx > 20
+
+// Momentum
+momentumLong  = macdLine > signalLine and macdLine > macdLine[1]
+momentumShort = macdLine < signalLine and macdLine < macdLine[1]
+
+// CVD fuerte
+cvdLong  = cvd > cvd[1] and cvd > ta.sma(cvd, 10)
+cvdShort = cvd < cvd[1] and cvd < ta.sma(cvd, 10)
+
+// Volumen
+volFilter = volume > ta.sma(volume, 20) * 1.2
+
+// ===================== CONDICIONES =====================
+
+longCondition = trendLong and trendStrength and momentumLong and cvdLong and volFilter
+shortCondition = trendShort and trendStrength and momentumShort and cvdShort and volFilter
+
+// ===================== ENTRADAS =====================
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ===================== TP / SL =====================
+
+tpPerc = 1.0
+slPerc = 0.5
+
+strategy.exit("TP/SL LONG", from_entry="LONG", 
+     limit=close * (1 + tpPerc/100), 
+     stop=close * (1 - slPerc/100))
+
+strategy.exit("TP/SL SHORT", from_entry="SHORT", 
+     limit=close * (1 - tpPerc/100), 
+     stop=close * (1 + slPerc/100))
+
+// ===================== VISUAL =====================
+
+plot(ema, color=color.yellow)

@@ -1,0 +1,166 @@
+Quiero que me ayudes a mejorar y rediseñar un indicador de trading en Pine Script (TradingView) basado en confluencia de ADX y MACD. Actualmente genera señales BUY/SELL en temporalidad de 3 minutos (scalping, especialmente TAO/USDT en Binance), pero produce demasiadas entradas falsas en mercados laterales o con poco volumen.
+
+El objetivo es REDUCIR señales falsas y priorizar calidad sobre cantidad, incluso si eso significa menos trades.
+
+Necesito que rediseñes la lógica del indicador integrando los siguientes módulos:
+
+---
+
+1. FILTRO DE TENDENCIA PRINCIPAL
+
+---
+
+* Usar EMA 200 como filtro direccional
+* Solo permitir señales LONG si el precio está por encima de la EMA 200
+* Solo permitir señales SHORT si el precio está por debajo de la EMA 200
+
+---
+
+2. FILTRO DE FUERZA (ADX)
+
+---
+
+* Usar ADX para evitar rangos
+* Solo permitir señales si ADX > 25
+* Si ADX < 20 → considerar mercado lateral → no generar señales
+
+---
+
+3. CONFIRMACIÓN DE MOMENTUM (CORTO PLAZO)
+
+---
+
+* Usar EMA 3 y EMA 9
+* LONG: EMA 3 > EMA 9
+* SHORT: EMA 3 < EMA 9
+* IMPORTANTE: no usar el cruce como trigger, solo como confirmación de momentum sostenido
+
+---
+
+4. CONFIRMACIÓN DE VOLUMEN (CVD)
+
+---
+
+* Integrar Cumulative Volume Delta (CVD)
+* LONG:
+
+  * CVD debe estar subiendo o estable
+* SHORT:
+
+  * CVD debe estar bajando
+* Detectar divergencias:
+
+  * Precio sube pero CVD baja → señal inválida
+  * Precio baja pero CVD sube → señal inválida
+* Bloquear señales si hay divergencia
+
+---
+
+5. LÓGICA DE ENTRADA (MEJORADA)
+
+---
+
+* NO generar señal en la vela exacta del impulso o cruce
+* Esperar un pullback o retroceso antes de confirmar entrada
+* Evitar entradas en movimientos extendidos o sobrecomprados/sobrevendidos
+* Opcional: usar confirmación de vela (ej: rechazo o continuación)
+
+---
+
+6. FILTRO DE ESTRUCTURA DE MERCADO
+
+---
+
+* Detectar estructura básica:
+
+  * Tendencia alcista: Higher Highs (HH) y Higher Lows (HL)
+  * Tendencia bajista: Lower Highs (LH) y Lower Lows (LL)
+* Solo permitir:
+
+  * LONG en estructura alcista
+  * SHORT en estructura bajista
+* Evitar operar en rangos o estructura indefinida
+
+---
+
+7. FILTRO MULTI-TIMEFRAME (OPCIONAL)
+
+---
+
+* Añadir opción para confirmar tendencia en timeframe superior (ej: 15m)
+* Solo permitir trades alineados con esa dirección
+
+---
+
+8. DETECCIÓN DE CAMBIOS DE TENDENCIA (REVERSALS)
+
+---
+
+Quiero que el indicador también detecte posibles cambios de tendencia, especialmente cuando el precio está por debajo de la EMA 200.
+
+Implementar lógica basada en múltiples confirmaciones:
+
+A) Cambio de estructura:
+
+* Detectar ruptura de un último Lower High (LH)
+* Confirmar formación de Higher Low (HL)
+* Solo considerar reversión válida tras esta secuencia
+
+B) Momentum:
+
+* EMA 3 cruza y se mantiene por encima de EMA 9
+* Ambas EMAs con pendiente positiva
+
+C) CVD:
+
+* Detectar divergencia alcista:
+
+  * Precio hace nuevo mínimo pero CVD no
+* Confirmar cuando CVD comienza a subir
+
+D) ADX:
+
+* Detectar compresión (ADX < 20)
+* Confirmar expansión cuando ADX empieza a subir
+
+E) Tipos de entrada:
+
+* Entrada agresiva:
+
+  * Tras ruptura de estructura + confirmaciones
+* Entrada conservadora:
+
+  * Esperar ruptura de EMA 200
+  * Confirmar con pullback (retest)
+
+F) Diferenciar señales:
+
+* Señales de continuación de tendencia
+* Señales de reversión (ej: mostrar como "REV BUY" / "REV SELL")
+
+---
+
+## REQUISITOS FINALES
+
+* Código completo en Pine Script (v5 preferiblemente)
+* Inputs configurables para cada parámetro
+* Código limpio, optimizado y bien estructurado
+* No sobrecargar el gráfico
+* Señales claras y visuales (labels o shapes)
+
+---
+
+## OBJETIVO FINAL
+
+Crear un indicador robusto para scalping en 3 minutos que:
+
+* Reduzca significativamente las señales falsas
+* Evite operar en rangos
+* Detecte tanto continuación como reversión con alta probabilidad
+* Priorice calidad sobre cantidad
+
+También quiero que expliques:
+
+1. La lógica paso a paso
+2. Cómo usarlo correctamente
+3. Posibles mejoras futuras

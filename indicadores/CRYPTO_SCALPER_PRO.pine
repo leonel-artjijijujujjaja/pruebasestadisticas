@@ -1,0 +1,472 @@
+//@version=6
+indicator("CRYPTO SCALPER PRO v3", overlay=true, max_labels_count=500, max_lines_count=100, max_bars_back=5000)
+
+// ============================================================
+// INPUTS
+// ============================================================
+scoreThresh  = input.int(7,    "Score Minimo",             minval=3,  maxval=15, group="Core")
+showScore    = input.bool(true,"Mostrar Score",                                  group="Core")
+atrLen       = input.int(12,   "ATR Length",               minval=5,             group="Core")
+cooldownBars = input.int(15,   "Cooldown barras",          minval=5,  maxval=80, group="Core")
+
+trigWindow   = input.int(2,    "Ventana trigger (barras)", minval=1,  maxval=5,  group="Trigger")
+emaFastLen   = input.int(3,    "EMA Fast",                 minval=2,             group="EMA 3/9")
+emaSlowLen   = input.int(9,    "EMA Slow",                 minval=3,             group="EMA 3/9")
+
+htfFastLen   = input.int(20,   "HTF EMA Fast",             minval=5,  group="MTF")
+htfSlowLen   = input.int(50,   "HTF EMA Slow",             minval=10, group="MTF")
+use15F       = input.bool(true,"Requerir 15m",                        group="MTF")
+use1hF       = input.bool(true,"Requerir 1H",                         group="MTF")
+
+minBodyAtr   = input.float(0.15,"Cuerpo min vs ATR",  minval=0.05, step=0.05, group="Momentum")
+accelFactor  = input.float(0.80,"Factor aceleracion", minval=0.50, step=0.05, group="Momentum")
+
+zVolSpike    = input.float(1.5, "Vol spike z-score",   minval=0.5, step=0.1, group="Volumen/Delta")
+zDeltaSpike  = input.float(1.5, "Delta spike z-score", minval=0.5, step=0.1, group="Volumen/Delta")
+
+bbLen        = input.int(20,   "BB/KC Length",         minval=10, maxval=50, group="Quant")
+bbMult       = input.float(2.0,"BB Multiplicador",     minval=1.0, step=0.1, group="Quant")
+kcMult       = input.float(2.0,"KC Multiplicador",     minval=0.5, step=0.1, group="Quant")
+adxLen       = input.int(14,   "ADX Length",           minval=5,  maxval=30, group="Quant")
+rsiLen       = input.int(14,   "RSI Length",           minval=5,  maxval=30, group="Quant")
+showSqueeze  = input.bool(true,"Mostrar Squeeze",                             group="Quant")
+
+pivotLen     = input.int(5,    "Pivot length",         minval=3,  maxval=20, group="Trendline")
+showTLines   = input.bool(true,"Mostrar trendlines",                          group="Trendline")
+
+extLimit     = input.float(3.8, "Max dist EMA50 ATR",  minval=1.0, step=0.25, group="Filtros")
+useKZBonus   = input.bool(true, "Kill Zone Bonus",                             group="Filtros")
+
+// ============================================================
+// ATR / RANGE
+// ============================================================
+atr      = ta.atr(atrLen)
+atrSma   = ta.sma(atr, 20)
+barRng   = high - low
+rangeSma = ta.sma(barRng, 20)
+
+// ============================================================
+// EMAs
+// ============================================================
+ema3  = ta.ema(close, emaFastLen)
+ema9  = ta.ema(close, emaSlowLen)
+ema50 = ta.ema(close, 50)
+
+// ============================================================
+// MTF TREND
+// ============================================================
+ema20_15 = request.security(syminfo.tickerid, "15", ta.ema(close, htfFastLen), lookahead=barmerge.lookahead_off)
+ema50_15 = request.security(syminfo.tickerid, "15", ta.ema(close, htfSlowLen), lookahead=barmerge.lookahead_off)
+ema20_1h = request.security(syminfo.tickerid, "60", ta.ema(close, htfFastLen), lookahead=barmerge.lookahead_off)
+ema50_1h = request.security(syminfo.tickerid, "60", ta.ema(close, htfSlowLen), lookahead=barmerge.lookahead_off)
+
+bull15 = ema20_15 > ema50_15
+bear15 = ema20_15 < ema50_15
+bull1h = ema20_1h > ema50_1h
+bear1h = ema20_1h < ema50_1h
+
+anyHTFlong  = (not use15F or bull15) and (not use1hF or bull1h)
+anyHTFshort = (not use15F or bear15) and (not use1hF or bear1h)
+
+// ============================================================
+// MOMENTUM
+// ============================================================
+b0 = math.abs(close    - open)
+b1 = math.abs(close[1] - open[1])
+
+cbull0 = close > open and b0 > atr    * minBodyAtr
+cbull1 = close[1] > open[1] and b1 > atr[1] * minBodyAtr
+cbear0 = close < open and b0 > atr    * minBodyAtr
+cbear1 = close[1] < open[1] and b1 > atr[1] * minBodyAtr
+
+accBull = b0 >= b1 * accelFactor
+accBear = b0 >= b1 * accelFactor
+
+momLong  = ((cbull0 and cbull1 and accBull) ? 2 : (cbull0 ? 1 : 0))
+momShort = ((cbear0 and cbear1 and accBear) ? 2 : (cbear0 ? 1 : 0))
+
+// ============================================================
+// VOLUMEN Z-SCORE
+// ============================================================
+volMean  = ta.sma(volume, 20)
+volDev   = ta.stdev(volume, 20)
+zVol     = (volDev == 0.0 ? 0.0 : (volume - volMean) / volDev)
+volScore = (zVol > zVolSpike ? 2 : (zVol > 0.5 ? 1 : 0))
+
+// ============================================================
+// DELTA CVD PROXY
+// ============================================================
+rngD   = math.max(high - low, syminfo.mintick)
+dRaw   = (rngD > 0 ? volume * (close - open) / rngD : 0.0)
+dEma   = ta.ema(dRaw, 9)
+dMean  = ta.sma(dRaw, 20)
+dDev   = ta.stdev(dRaw, 20)
+zDelta = (dDev == 0.0 ? 0.0 : (dRaw - dMean) / dDev)
+
+// ============================================================
+// EXTENSION
+// ============================================================
+distE50   = (close - ema50) / math.max(atr, syminfo.mintick)
+notOverEx = math.abs(distE50) <= extLimit
+
+// ============================================================
+// VWAP diario
+// ============================================================
+var float cvPV = 0.0
+var float cvV  = 0.0
+isNewDay = ta.change(time("D")) != 0
+if isNewDay
+    cvPV := 0.0
+    cvV  := 0.0
+cvPV += hlc3 * volume
+cvV  += volume
+vwap    = (cvV > 0.0 ? cvPV / cvV : close)
+abvVWAP = close > vwap
+blwVWAP = close < vwap
+
+// ============================================================
+// KILL ZONES UTC
+// ============================================================
+hUTC     = hour(time, "UTC")
+inLondon = hUTC >= 7  and hUTC < 10
+inNY     = hUTC >= 13 and hUTC < 16
+inAsia   = hUTC >= 0  and hUTC < 3
+inKZ     = inLondon or inNY or inAsia
+kzScore  = ((useKZBonus and inKZ) ? 1 : 0)
+
+// ============================================================
+// ZONA DESCUENTO / PREMIUM
+// ============================================================
+z30Hi  = ta.highest(high, 30)
+z30Lo  = ta.lowest(low,  30)
+z30Mid = (z30Hi + z30Lo) / 2.0
+inDisc = close < z30Mid
+inPrem = close > z30Mid
+
+// ============================================================
+// QUANT 1 — BB SQUEEZE (compresion antes de movimiento grande)
+// ============================================================
+bbBasis  = ta.sma(close, bbLen)
+bbDev    = ta.stdev(close, bbLen)
+kcRange  = ta.atr(bbLen) * kcMult
+bbUpper  = bbBasis + bbMult * bbDev
+bbLower  = bbBasis - bbMult * bbDev
+kcUpper  = bbBasis + kcRange
+kcLower  = bbBasis - kcRange
+
+inSqueeze  = bbUpper < kcUpper and bbLower > kcLower
+sqzRelease = inSqueeze[1] and not inSqueeze
+sqzBull    = sqzRelease and close > bbBasis and dEma > 0
+sqzBear    = sqzRelease and close < bbBasis and dEma < 0
+
+// ============================================================
+// QUANT 2 — ADX (fuerza de tendencia en desarrollo)
+// ============================================================
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+adxRising      = adxVal > adxVal[1] and adxVal > adxVal[2]
+trendBuilding  = adxVal < 25 and adxRising
+strongTrend    = adxVal >= 25
+adxScoreLong   = ((strongTrend and diPlus > diMinus) ? 2 : ((trendBuilding and diPlus > diMinus) ? 1 : 0))
+adxScoreShort  = ((strongTrend and diMinus > diPlus) ? 2 : ((trendBuilding and diMinus > diPlus) ? 1 : 0))
+
+// ============================================================
+// QUANT 3 — RSI DIVERGENCIA (anticipa reversales sostenidos)
+// ============================================================
+rsi = ta.rsi(close, rsiLen)
+
+pivRsiLow  = ta.pivotlow(rsi,  5, 5)
+pivRsiHigh = ta.pivothigh(rsi, 5, 5)
+pivPrLow   = ta.pivotlow(low,  5, 5)
+pivPrHigh  = ta.pivothigh(high, 5, 5)
+
+var float rsiL1 = na
+var float rsiL2 = na
+var float prL1  = na
+var float prL2  = na
+var float rsiH1 = na
+var float rsiH2 = na
+var float prH1  = na
+var float prH2  = na
+
+if not na(pivRsiLow)
+    rsiL2 := rsiL1
+    rsiL1 := pivRsiLow
+if not na(pivPrLow)
+    prL2 := prL1
+    prL1 := pivPrLow
+if not na(pivRsiHigh)
+    rsiH2 := rsiH1
+    rsiH1 := pivRsiHigh
+if not na(pivPrHigh)
+    prH2 := prH1
+    prH1 := pivPrHigh
+
+hasBullDiv = (not na(rsiL1) and not na(rsiL2) and not na(prL1) and not na(prL2))
+hasBearDiv = (not na(rsiH1) and not na(rsiH2) and not na(prH1) and not na(prH2))
+bullDiv    = hasBullDiv and prL1 < prL2 and rsiL1 > rsiL2
+bearDiv    = hasBearDiv and prH1 > prH2 and rsiH1 < rsiH2
+
+// ============================================================
+// QUANT 4 — OBV (flujo real de dinero)
+// ============================================================
+obvVal   = ta.obv
+obvEma20 = ta.ema(obvVal, 20)
+obvBull  = obvVal > obvEma20 and obvVal > obvVal[3]
+obvBear  = obvVal < obvEma20 and obvVal < obvVal[3]
+
+// ============================================================
+// TRENDLINES AUTOMATICAS
+// ============================================================
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low,  pivotLen, pivotLen)
+
+var float ph1    = na
+var int   phIdx1 = na
+var float ph2    = na
+var int   phIdx2 = na
+var float pl1    = na
+var int   plIdx1 = na
+var float pl2    = na
+var int   plIdx2 = na
+
+if not na(ph)
+    ph2    := ph1
+    phIdx2 := phIdx1
+    ph1    := ph
+    phIdx1 := bar_index - pivotLen
+
+if not na(pl)
+    pl2    := pl1
+    plIdx2 := plIdx1
+    pl1    := pl
+    plIdx1 := bar_index - pivotLen
+
+hasTrendR = not na(ph1) and not na(ph2) and not na(phIdx1) and not na(phIdx2) and phIdx1 != phIdx2
+hasTrendS = not na(pl1) and not na(pl2) and not na(plIdx1) and not na(plIdx2) and plIdx1 != plIdx2
+
+idxDiffR   = (hasTrendR ? (phIdx1 - phIdx2) : 1)
+idxDiffS   = (hasTrendS ? (plIdx1 - plIdx2) : 1)
+slopeR     = (hasTrendR ? (ph1 - ph2) / idxDiffR : 0.0)
+slopeS     = (hasTrendS ? (pl1 - pl2) / idxDiffS : 0.0)
+resistNow  = (hasTrendR ? ph2 + slopeR * (bar_index - phIdx2) : na)
+supportNow = (hasTrendS ? pl2 + slopeS * (bar_index - plIdx2) : na)
+
+var line rLine = na
+var line sLine = na
+
+if showTLines and not na(ph) and hasTrendR
+    if not na(rLine)
+        line.delete(rLine)
+    rLine := line.new(phIdx2, ph2, phIdx1, ph1, color=color.new(color.red, 30), width=1, style=line.style_dashed, extend=extend.right)
+
+if showTLines and not na(pl) and hasTrendS
+    if not na(sLine)
+        line.delete(sLine)
+    sLine := line.new(plIdx2, pl2, plIdx1, pl1, color=color.new(color.lime, 30), width=1, style=line.style_dashed, extend=extend.right)
+
+// ============================================================
+// TRIGGERS
+// ============================================================
+
+// T1: Cruce EMA 3/9 — solo cuando hay soporte cuantitativo (no en ranging)
+quantSupport = trendBuilding or strongTrend or inSqueeze or bullDiv or bearDiv
+t1Long  = ta.crossover(ema3, ema9) and quantSupport
+t1Short = ta.crossunder(ema3, ema9) and quantSupport
+
+// T3: Sweep institucional con volumen alto
+recentLow10  = ta.lowest(low[1],   10)
+recentHigh10 = ta.highest(high[1], 10)
+sweepLow  = low  < recentLow10  and close > recentLow10  and (close - low)  > barRng * 0.55
+sweepHigh = high > recentHigh10 and close < recentHigh10 and (high - close) > barRng * 0.55
+t3Long  = sweepLow  and zVol > zVolSpike
+t3Short = sweepHigh and zVol > zVolSpike
+
+// T5: Ruptura de trendline automatica
+t5Long  = hasTrendR and not na(resistNow) and not na(resistNow[1]) and close[1] < resistNow[1] and close > resistNow
+t5Short = hasTrendS and not na(supportNow) and not na(supportNow[1]) and close[1] > supportNow[1] and close < supportNow
+
+// T6: Salida de squeeze con direccion confirmada (anticipa movimiento grande)
+t6Long  = sqzBull
+t6Short = sqzBear
+
+// T7: Ruptura de rango con volumen y momentum — captura grandes continuaciones
+range20Hi = ta.highest(high[1], 20)
+range20Lo = ta.lowest(low[1],   20)
+t7Long  = close > range20Hi and zVol > zVolSpike and (trendBuilding or strongTrend)
+t7Short = close < range20Lo and zVol > zVolSpike and (trendBuilding or strongTrend)
+
+// Trigger combinado
+triggerLong  = t1Long  or t3Long  or t5Long  or t6Long  or t7Long
+triggerShort = t1Short or t3Short or t5Short or t6Short or t7Short
+
+var int trigTypeL = 0
+var int trigTypeS = 0
+if triggerLong
+    trigTypeL := (t1Long ? 1 : (t3Long ? 3 : (t5Long ? 5 : (t6Long ? 6 : 7))))
+if triggerShort
+    trigTypeS := (t1Short ? 1 : (t3Short ? 3 : (t5Short ? 5 : (t6Short ? 6 : 7))))
+
+// Delta no es trigger pero su flip/spike suma al score
+deltaFlipLong   = ta.crossover(dEma, 0) and ema3 > ema9
+deltaFlipShort  = ta.crossunder(dEma, 0) and ema3 < ema9
+deltaSpikeLong  = zDelta >  zDeltaSpike and ema3 > ema9
+deltaSpikeShort = zDelta < -zDeltaSpike and ema3 < ema9
+
+bssTL = ta.barssince(triggerLong)
+bssTS = ta.barssince(triggerShort)
+activeL = not na(bssTL) and bssTL <= trigWindow and (na(bssTS) or bssTL <= bssTS)
+activeS = not na(bssTS) and bssTS <= trigWindow and (na(bssTL) or bssTS <= bssTL)
+
+// ============================================================
+// FILTROS DUROS
+// ============================================================
+longContinue  = (t3Long  ? cbull0 : (cbull0 and cbull1))
+shortContinue = (t3Short ? cbear0 : (cbear0 and cbear1))
+volMin = zVol > 0.3
+
+longBase    = ema3 > ema9 and longContinue and notOverEx and volMin
+longFilters = longBase and (anyHTFlong or t3Long or t5Long or t6Long or t7Long)
+shortFilters = ema3 < ema9 and anyHTFshort and shortContinue and notOverEx and volMin
+
+// ============================================================
+// SCORE FINAL
+// ============================================================
+emaRising  = ema3 > ema9 and ema3 > ema3[1]
+emaFalling = ema3 < ema9 and ema3 < ema3[1]
+
+trendLongScore  = (bull15 ? 1 : 0) + (bull1h ? 1 : 0) + (emaRising  ? 1 : 0)
+trendShortScore = (bear15 ? 1 : 0) + (bear1h ? 1 : 0) + (emaFalling ? 1 : 0)
+
+atrExp = atr    > atrSma   * 0.88
+rngExp = barRng > rangeSma * 0.72
+volats = (atrExp ? 1 : 0) + (rngExp ? 1 : 0)
+
+vwapScore      = (((abvVWAP and ema3 > ema9) or (blwVWAP and ema3 < ema9)) ? 1 : 0)
+zoneScore      = ((inDisc and ema3 > ema9) ? 1 : 0) + ((inPrem and ema3 < ema9) ? 1 : 0)
+dScore         = ((dEma > 0 and ema3 > ema9) ? 1 : 0) + ((dEma < 0 and ema3 < ema9) ? 1 : 0)
+
+deltaFlipBonL  = (deltaFlipLong   ? 1 : 0)
+deltaFlipBonS  = (deltaFlipShort  ? 1 : 0)
+deltaSpikeBoL  = (deltaSpikeLong  ? 1 : 0)
+deltaSpikeBoS  = (deltaSpikeShort ? 1 : 0)
+sweepBonusL    = ((sweepLow  and ema3 > ema9) ? 2 : 0)
+sweepBonusS    = ((sweepHigh and ema3 < ema9) ? 2 : 0)
+trlBonusL      = (t5Long  ? 2 : 0)
+trlBonusS      = (t5Short ? 2 : 0)
+brkBonusL      = (t7Long  ? 2 : 0)
+brkBonusS      = (t7Short ? 2 : 0)
+sqzBonusL      = (sqzBull ? 3 : (inSqueeze ? 1 : 0))
+sqzBonusS      = (sqzBear ? 3 : (inSqueeze ? 1 : 0))
+divBonusL      = (bullDiv ? 2 : 0)
+divBonusS      = (bearDiv ? 2 : 0)
+obvBonusL      = (obvBull ? 1 : 0)
+obvBonusS      = (obvBear ? 1 : 0)
+
+longScore  = momLong  + volScore + trendLongScore  + volats + vwapScore + zoneScore + kzScore + dScore + deltaFlipBonL + deltaSpikeBoL + sweepBonusL + trlBonusL + brkBonusL + sqzBonusL + divBonusL + obvBonusL + adxScoreLong
+shortScore = momShort + volScore + trendShortScore + volats + vwapScore + zoneScore + kzScore + dScore + deltaFlipBonS + deltaSpikeBoS + sweepBonusS + trlBonusS + brkBonusS + sqzBonusS + divBonusS + obvBonusS + adxScoreShort
+
+isReversalLong = longBase and not anyHTFlong and (t3Long or t5Long or t6Long)
+longThresh     = (isReversalLong ? scoreThresh + 1 : scoreThresh)
+
+// ============================================================
+// COOLDOWN
+// ============================================================
+var int lastL = -999
+var int lastS = -999
+
+readyL = bar_index - lastL >= cooldownBars
+readyS = bar_index - lastS >= cooldownBars
+
+// ============================================================
+// SENALES
+// ============================================================
+longSig  = barstate.isconfirmed and activeL and longFilters and longScore >= longThresh  and readyL
+shortSig = barstate.isconfirmed and activeS and shortFilters and shortScore >= scoreThresh and readyS
+
+if longSig
+    lastL := bar_index
+if shortSig
+    lastS := bar_index
+
+// ============================================================
+// VISUALIZACION
+// ============================================================
+plot(ema3,  "EMA3", color=color.new(color.aqua,   15), linewidth=1)
+plot(ema9,  "EMA9", color=color.new(color.orange, 15), linewidth=1)
+plot(vwap,  "VWAP", color=color.new(color.yellow, 25), linewidth=2)
+
+bgcolor(showSqueeze and inSqueeze ? color.new(color.purple, 88) : na, title="Squeeze activo")
+
+trigStrL = (trigTypeL == 1 ? "EMA" : (trigTypeL == 3 ? "SWP" : (trigTypeL == 5 ? "TRL" : (trigTypeL == 6 ? "SQZ" : "BRK"))))
+trigStrS = (trigTypeS == 1 ? "EMA" : (trigTypeS == 3 ? "SWP" : (trigTypeS == 5 ? "TRL" : (trigTypeS == 6 ? "SQZ" : "BRK"))))
+
+if longSig
+    label.new(bar_index, low - atr * 0.4,
+              (showScore ? "L" + str.tostring(longScore) + " " : "L ") + trigStrL,
+              style=label.style_label_up,
+              color=color.new(color.lime, 15),
+              textcolor=color.black,
+              size=size.small)
+
+if shortSig
+    label.new(bar_index, high + atr * 0.4,
+              (showScore ? "S" + str.tostring(shortScore) + " " : "S ") + trigStrS,
+              style=label.style_label_down,
+              color=color.new(color.red, 15),
+              textcolor=color.white,
+              size=size.small)
+
+// ============================================================
+// TABLA
+// ============================================================
+var table tbl = table.new(position.top_right, 2, 15, bgcolor=color.new(color.black, 45), border_color=color.new(color.gray, 55), border_width=1)
+
+if barstate.islast
+    kzStr  = (inLondon ? "LONDON" : (inNY ? "NY" : (inAsia ? "ASIA" : "---")))
+    kzCol  = (inKZ ? color.yellow : color.gray)
+    hBg    = color.new(color.navy, 5)
+    sqzStr = (inSqueeze ? "ON" : "OFF")
+    sqzCol = (inSqueeze ? color.purple : color.gray)
+    adxStr = (strongTrend ? "STRONG" : (trendBuilding ? "BUILDING" : "WEAK"))
+    adxCol = (strongTrend ? color.lime : (trendBuilding ? color.yellow : color.gray))
+    divStr = (bullDiv ? "BULL" : (bearDiv ? "BEAR" : "---"))
+    divCol = (bullDiv ? color.lime : (bearDiv ? color.red : color.gray))
+    obvStr = (obvBull ? "BULL" : (obvBear ? "BEAR" : "NEUT"))
+    obvCol = (obvBull ? color.lime : (obvBear ? color.red : color.gray))
+
+    table.cell(tbl, 0, 0,  "SCALPER PRO v3", text_color=color.white,  text_size=size.small, bgcolor=hBg)
+    table.cell(tbl, 1, 0,  syminfo.ticker,   text_color=color.yellow, text_size=size.small, bgcolor=hBg)
+    table.cell(tbl, 0, 1,  "1H",      text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 1,  (bull1h ? "BULL" : "BEAR"), text_color=(bull1h ? color.lime : color.red), text_size=size.small)
+    table.cell(tbl, 0, 2,  "15m",     text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 2,  (bull15 ? "BULL" : "BEAR"), text_color=(bull15 ? color.lime : color.red), text_size=size.small)
+    table.cell(tbl, 0, 3,  "EMA3/9",  text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 3,  (ema3 > ema9 ? "BULL" : "BEAR"), text_color=(ema3 > ema9 ? color.lime : color.red), text_size=size.small)
+    table.cell(tbl, 0, 4,  "VWAP",    text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 4,  (abvVWAP ? "ABOVE" : "BELOW"), text_color=(abvVWAP ? color.lime : color.red), text_size=size.small)
+    table.cell(tbl, 0, 5,  "KZ",      text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 5,  kzStr,     text_color=kzCol,       text_size=size.small)
+    table.cell(tbl, 0, 6,  "Vol Z",   text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 6,  str.tostring(math.round(zVol, 2)),   text_color=(zVol > 1.0 ? color.lime : color.gray), text_size=size.small)
+    table.cell(tbl, 0, 7,  "Delta Z", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 7,  str.tostring(math.round(zDelta, 2)), text_color=(math.abs(zDelta) > 1.0 ? color.yellow : color.gray), text_size=size.small)
+    table.cell(tbl, 0, 8,  "SQUEEZE", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 8,  sqzStr,    text_color=sqzCol,      text_size=size.small)
+    table.cell(tbl, 0, 9,  "ADX",     text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 9,  adxStr + " " + str.tostring(math.round(adxVal, 1)), text_color=adxCol, text_size=size.small)
+    table.cell(tbl, 0, 10, "RSI Div", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 10, divStr,    text_color=divCol,      text_size=size.small)
+    table.cell(tbl, 0, 11, "OBV",     text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 11, obvStr,    text_color=obvCol,      text_size=size.small)
+    table.cell(tbl, 0, 12, "RSI",     text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 12, str.tostring(math.round(rsi, 1)), text_color=(rsi > 50 ? color.lime : color.red), text_size=size.small)
+    table.cell(tbl, 0, 13, "Score L", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 13, str.tostring(longScore)  + "/" + str.tostring(longThresh),  text_color=(longScore  >= longThresh  ? color.lime : color.gray), text_size=size.small)
+    table.cell(tbl, 0, 14, "Score S", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 14, str.tostring(shortScore) + "/" + str.tostring(scoreThresh), text_color=(shortScore >= scoreThresh ? color.red  : color.gray), text_size=size.small)
+
+// ============================================================
+// ALERTAS
+// ============================================================
+alertcondition(longSig,  title="LONG",  message="CRYPTO SCALPER PRO LONG {{ticker}} @ {{close}}")
+alertcondition(shortSig, title="SHORT", message="CRYPTO SCALPER PRO SHORT {{ticker}} @ {{close}}")

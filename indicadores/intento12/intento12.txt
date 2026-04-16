@@ -1,0 +1,67 @@
+//@version=5
+strategy("PRO CVD + ADX (SMART MONEY FIXED)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+//==================== INDICADORES ====================//
+
+// EMA tendencia
+ema200 = ta.ema(close, 200)
+
+// RSI (reemplazo de ADX para evitar error)
+rsi = ta.rsi(close, 14)
+
+// MACD
+[macdLine, signalLine, _] = ta.macd(close, 12, 26, 9)
+
+//==================== CVD (APROXIMADO) ====================//
+
+priceDelta = close - open
+cvd = ta.cum(priceDelta)
+
+//==================== FILTROS ====================//
+
+trendLong = close > ema200
+trendShort = close < ema200
+
+momentumLong = rsi > 55 and macdLine > signalLine
+momentumShort = rsi < 45 and macdLine < signalLine
+
+cvdLong = cvd > ta.sma(cvd, 20)
+cvdShort = cvd < ta.sma(cvd, 20)
+
+// 🔥 FILTRO RELAJADO (para que haya trades)
+longCondition = trendLong and momentumLong and cvdLong
+shortCondition = trendShort and momentumShort and cvdShort
+
+//==================== ENTRADAS ====================//
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+//==================== GESTIÓN (CLAVE) ====================//
+
+// 🎯 Objetivo: ≥ 2% profit por trade
+tpPerc = 2.0
+slPerc = 0.8
+trailPerc = 1.2
+
+// LONG
+long_tp = strategy.position_avg_price * (1 + tpPerc / 100)
+long_sl = strategy.position_avg_price * (1 - slPerc / 100)
+long_trail = strategy.position_avg_price * (trailPerc / 100)
+
+// SHORT
+short_tp = strategy.position_avg_price * (1 - tpPerc / 100)
+short_sl = strategy.position_avg_price * (1 + slPerc / 100)
+short_trail = strategy.position_avg_price * (trailPerc / 100)
+
+// SALIDAS (sin errores de sintaxis)
+strategy.exit("EXIT LONG", from_entry="LONG", limit=long_tp, stop=long_sl, trail_points=long_trail, trail_offset=long_trail)
+
+strategy.exit("EXIT SHORT", from_entry="SHORT", limit=short_tp, stop=short_sl, trail_points=short_trail, trail_offset=short_trail)
+
+//==================== PLOT ====================//
+
+plot(ema200, color=color.orange)

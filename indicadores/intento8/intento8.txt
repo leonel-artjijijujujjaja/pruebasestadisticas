@@ -1,0 +1,84 @@
+//@version=5
+strategy("PRO CVD + ADX (Smart Management FIXED)", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ===================== INDICADORES =====================
+
+// EMA
+ema = ta.ema(close, 200)
+
+// ADX (correcto)
+adxLen = 14
+[diplus, diminus, adx] = ta.dmi(adxLen, adxLen)
+
+// MACD
+[macdLine, signalLine, _] = ta.macd(close, 12, 26, 9)
+
+// ===================== CVD =====================
+
+priceRange = high - low
+priceRange := priceRange == 0 ? 0.0001 : priceRange
+
+buying  = volume * ((close - low) / priceRange)
+selling = volume * ((high - close) / priceRange)
+
+delta = buying - selling
+cvd = ta.ema(delta, 20)
+
+// ===================== FILTROS =====================
+
+trendLong  = close > ema and ta.rising(ema, 5)
+trendShort = close < ema and ta.falling(ema, 5)
+
+trendStrength = adx > 20
+
+momentumLong  = macdLine > signalLine and macdLine > macdLine[1]
+momentumShort = macdLine < signalLine and macdLine < macdLine[1]
+
+cvdLong  = cvd > cvd[1]
+cvdShort = cvd < cvd[1]
+
+volFilter = volume > ta.sma(volume, 20) * 1.2
+
+// ===================== CONDICIONES =====================
+
+longCondition  = trendLong and trendStrength and momentumLong and cvdLong and volFilter
+shortCondition = trendShort and trendStrength and momentumShort and cvdShort and volFilter
+
+// ===================== ENTRADAS =====================
+
+if (longCondition)
+    strategy.entry("LONG", strategy.long)
+
+if (shortCondition)
+    strategy.entry("SHORT", strategy.short)
+
+// ===================== GESTIÓN =====================
+
+// parámetros
+slPerc     = 0.4
+trailPerc  = 0.6
+beTrigger  = 0.5
+
+// LONG
+if (strategy.position_size > 0)
+    longStop = strategy.position_avg_price * (1 - slPerc/100)
+    longTrail = close * (trailPerc/100)
+
+    if (close > strategy.position_avg_price * (1 + beTrigger/100))
+        longStop := strategy.position_avg_price
+
+    strategy.exit("EXIT LONG", from_entry="LONG", stop=longStop, trail_points=longTrail, trail_offset=longTrail)
+
+// SHORT
+if (strategy.position_size < 0)
+    shortStop = strategy.position_avg_price * (1 + slPerc/100)
+    shortTrail = close * (trailPerc/100)
+
+    if (close < strategy.position_avg_price * (1 - beTrigger/100))
+        shortStop := strategy.position_avg_price
+
+    strategy.exit("EXIT SHORT", from_entry="SHORT", stop=shortStop, trail_points=shortTrail, trail_offset=shortTrail)
+
+// ===================== VISUAL =====================
+
+plot(ema, color=color.yellow)
